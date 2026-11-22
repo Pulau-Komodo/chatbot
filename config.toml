@@ -26,6 +26,7 @@ models = [
 	{ name = "gpt-5.6-luna", friendly_name = "GPT-5.6 Luna", input_cost = 200, output_cost = 1_200, api_version = 2, reasoning_effort = "none" },
 	{ name = "gpt-6-sol", friendly_name = "GPT-6 Sol", input_cost = 2_000, output_cost = 10_000, api_version = 2, reasoning_effort = "none" },
 	{ name = "gpt-6-luna", friendly_name = "GPT-6 Luna", input_cost = 100, output_cost = 500, api_version = 2, reasoning_effort = "none", is_default = true },
+	{ name = "gpt-6.1-terra", friendly_name = "GPT-6.1 Terra", input_cost = 1_000, output_cost = 5_000, api_version = 2, reasoning_effort = "none" },
 ]
 
 search_models = [
