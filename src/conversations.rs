@@ -93,7 +93,6 @@ impl Gpt {
 	) -> Result<(), ()> {
 		interaction.defer(&context).await.map_err(|err| {
 			eprintln!("Problem with deferring: {err}");
-			()
 		})?;
 
 		match self
@@ -232,8 +231,8 @@ impl Gpt {
 		}
 	}
 
-	/// Start a new conversation.
-	async fn start_conversation(
+	/// Start a new conversation, creating the appropriate history, but not sending anything to GPT or to the database yet.
+	pub async fn start_conversation(
 		&'_ self,
 		executor: &Pool<Sqlite>,
 		user_id: UserId,
@@ -344,7 +343,7 @@ async fn get_message_personality(executor: &Pool<Sqlite>, parent: MessageIds) ->
 	.and_then(|record| record.system_message)
 }
 
-async fn store_root_message(
+pub async fn store_root_message(
 	executor: &Pool<Sqlite>,
 	message: &Message,
 	guild_id: GuildId,

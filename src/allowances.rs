@@ -1,4 +1,5 @@
 use std::fmt::{Display, Write};
+use std::ops::{Add, AddAssign};
 
 use chrono::{DateTime, Duration, Utc};
 use serenity::all::{CommandInteraction, CommandOptionType};
@@ -72,6 +73,28 @@ impl Display for Allowance {
 			)),
 			Self::Infinite => f.write_char('∞'),
 		}
+	}
+}
+
+impl Add for Allowance {
+	type Output = Self;
+
+	fn add(self, rhs: Self) -> Self::Output {
+		match (self, rhs) {
+			(Self::Nanodollars(a), Self::Nanodollars(b)) => Self::Nanodollars(a + b),
+			(Self::Millidollars(a), Self::Millidollars(b)) => Self::Millidollars(a + b),
+			(Self::Nanodollars(a), Self::Millidollars(b))
+			| (Self::Millidollars(b), Self::Nanodollars(a)) => {
+				Self::Millidollars(nanodollars_to_millidollars(a as f32) + b)
+			}
+			(Self::Infinite, _) | (_, Self::Infinite) => Self::Infinite,
+		}
+	}
+}
+
+impl AddAssign for Allowance {
+	fn add_assign(&mut self, rhs: Self) {
+		*self = *self + rhs;
 	}
 }
 

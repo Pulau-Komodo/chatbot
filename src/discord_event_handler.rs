@@ -324,6 +324,15 @@ impl EventHandler for DiscordEventHandler {
 					)
 					.await
 				}
+				"translate to English" => {
+					message_commands::handle_translate(
+						context,
+						interaction,
+						&self.gpt,
+						&self.database,
+					)
+					.await
+				}
 				name => {
 					if let Some(one_off) = self.gpt.get_one_off_by_name(name) {
 						one_off
@@ -367,6 +376,7 @@ impl EventHandler for DiscordEventHandler {
 				commands.push(one_off.create());
 			}
 			commands.push(message_commands::create_fact_check());
+			commands.push(message_commands::create_translate());
 			for guild in context.cache.guilds() {
 				let commands = guild
 					.set_commands(&context.http, commands.clone())

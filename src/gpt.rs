@@ -60,6 +60,23 @@ impl Gpt {
 		})
 	}
 
+	/// Same as `send` but a nicer, more specific interface.
+	pub async fn send_with_model(
+		&self,
+		history: &[ChatMessage],
+		model: &GptModel,
+		authorization_header: &HeaderValue,
+	) -> Result<CompletionResponse, String> {
+		self.send(
+			history,
+			model.name(),
+			model.api_version(),
+			model.reasoning_effort(),
+			authorization_header,
+		)
+		.await
+	}
+
 	/// Sends a conversation to the API and gets the next message.
 	pub async fn send(
 		&self,
@@ -153,7 +170,7 @@ impl Gpt {
 	pub fn default_model(&self) -> &GptModel {
 		&self.config.default_model
 	}
-	/// The available models, excluding default.
+	/// The available models.
 	pub fn models(&self) -> &Vec<GptModel> {
 		&self.config.models
 	}
