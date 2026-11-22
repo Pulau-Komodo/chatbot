@@ -4,7 +4,7 @@ use std::fs;
 
 use config::{Config, CustomApiKeys};
 use database::init_database;
-use discord_client::DiscordEventHandler;
+use discord_event_handler::DiscordEventHandler;
 use gpt::Gpt;
 use serenity::{http::Http, prelude::GatewayIntents};
 
@@ -12,8 +12,9 @@ mod allowances;
 mod config;
 mod conversations;
 mod database;
-mod discord_client;
+mod discord_event_handler;
 mod gpt;
+mod message_commands;
 mod one_off_response;
 mod response_styles;
 mod user_settings;

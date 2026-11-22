@@ -2,7 +2,7 @@ use itertools::Itertools;
 use serenity::{all::Cache, async_trait, model::prelude::*, prelude::*};
 use sqlx::{Pool, Sqlite, query};
 
-use crate::{allowances, conversations::MessageIds, gpt::Gpt, user_settings};
+use crate::{allowances, conversations::MessageIds, gpt::Gpt, message_commands, user_settings};
 
 /// If there is a mention on either end of the string, removes it and trims. Removes only one mention.
 fn strip_mention<'l>(text: &'l str, mentions: &[String]) -> Option<&'l str> {
@@ -278,6 +278,7 @@ impl EventHandler for DiscordEventHandler {
 
 	async fn interaction_create(&self, context: Context, interaction: Interaction) {
 		if let Interaction::Command(interaction) = interaction {
+			println!("Handling {}", interaction.data.name);
 			let _ = match interaction.data.name.as_str() {
 				"allowance" => {
 					allowances::command_check(
@@ -311,6 +312,15 @@ impl EventHandler for DiscordEventHandler {
 						interaction,
 						&self.database,
 						&self.gpt,
+					)
+					.await
+				}
+				"fact check" => {
+					message_commands::handle_fact_check(
+						context,
+						interaction,
+						&self.gpt,
+						&self.database,
 					)
 					.await
 				}
@@ -356,6 +366,7 @@ impl EventHandler for DiscordEventHandler {
 			for one_off in self.gpt.one_offs() {
 				commands.push(one_off.create());
 			}
+			commands.push(message_commands::create_fact_check());
 			for guild in context.cache.guilds() {
 				let commands = guild
 					.set_commands(&context.http, commands.clone())

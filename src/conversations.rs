@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use serenity::{
-	all::{Cache, ChannelId, GuildId},
+	all::{Cache, ChannelId, CommandInteraction, GuildId, UserId},
 	model::prelude::{Message, MessageId},
 	prelude::Context,
 };
@@ -12,52 +12,170 @@ use crate::{
 	gpt::{ChatMessage, Gpt},
 	response_styles::Personality,
 	user_settings::{get_model_setting, get_user_personality},
-	util::{format_chat_message, reply},
+	util::{format_chat_message, interaction_followup, reply},
 };
+
+enum InnerQueryResult<'l> {
+	Success {
+		/// The full message that should be output to the user.
+		full_reply: String,
+		/// The GPT output to be logged.
+		output: String,
+		/// The personality that was used.
+		personality: Personality<'l>,
+	},
+	/// An error message to output to the user.
+	Error(String),
+	/// Parent was expected but not found in the database so just do nothing.
+	ParentNotFound,
+}
 
 impl Gpt {
 	/// Start or continue a conversation, based on the presence of `parent`.
 	pub async fn query(
 		&self,
-		executor: &Pool<Sqlite>,
+		database: &Pool<Sqlite>,
 		context: Context,
 		input: String,
 		message: Message,
 		parent: Option<MessageIds>,
 	) {
-		let custom_authorization_header = self.custom_authorization_header(message.author.id);
+		match self
+			.query_inner(database, &input, message.author.id, parent)
+			.await
+		{
+			InnerQueryResult::Error(text) => {
+				message.reply(&context.http, text).await.unwrap();
+			}
+			InnerQueryResult::ParentNotFound => (),
+			InnerQueryResult::Success {
+				full_reply,
+				output,
+				personality,
+			} => {
+				let guild_id = message.guild_id.unwrap();
+
+				let own_message = reply(message, &context.http, full_reply).await.unwrap();
+
+				if let Some(parent) = parent {
+					store_child_message(
+						database,
+						&own_message,
+						guild_id,
+						parent,
+						&input,
+						&output,
+						personality,
+					)
+					.await;
+				} else {
+					store_root_message(
+						database,
+						&own_message,
+						guild_id,
+						&input,
+						&output,
+						personality,
+					)
+					.await;
+				}
+			}
+		}
+	}
+
+	/// Start a conversation triggered by a message command.
+	pub async fn query_from_message_command(
+		&self,
+		database: &Pool<Sqlite>,
+		context: Context,
+		input: String,
+		interaction: CommandInteraction,
+	) -> Result<(), ()> {
+		interaction.defer(&context).await.map_err(|err| {
+			eprintln!("Problem with deferring: {err}");
+			()
+		})?;
+
+		match self
+			.query_inner(database, &input, interaction.user.id, None)
+			.await
+		{
+			InnerQueryResult::Error(text) => {
+				eprintln!("Problem with message command: {text}");
+				interaction_followup(context, interaction, text, false, false)
+					.await
+					.map(|_| ())
+					.map_err(|_| ())
+			}
+			InnerQueryResult::ParentNotFound => {
+				eprintln!("Ran into \"parent not found\" on message command");
+				let _ = interaction.delete_response(&context.http).await;
+				Err(())
+			}
+			InnerQueryResult::Success {
+				full_reply,
+				output,
+				personality,
+			} => {
+				let guild_id = interaction.guild_id.unwrap();
+
+				let own_message =
+					interaction_followup(context, interaction, full_reply, false, false)
+						.await
+						.inspect_err(|err| eprintln!("Failed to follow up on interaction: {err}"))
+						.unwrap();
+
+				store_root_message(
+					database,
+					&own_message,
+					guild_id,
+					&input,
+					&output,
+					personality,
+				)
+				.await;
+
+				Ok(())
+			}
+		}
+	}
+
+	async fn query_inner(
+		&'_ self,
+		database: &Pool<Sqlite>,
+		input: &str,
+		user_id: UserId,
+		parent: Option<MessageIds>,
+	) -> InnerQueryResult<'_> {
+		let custom_authorization_header = self.custom_authorization_header(user_id);
 
 		let (allowance, max_allowance) = allowance_and_max(
-			executor,
-			message.author.id,
+			database,
+			user_id,
 			self.daily_allowance(),
 			self.accrual_days(),
 			custom_authorization_header.is_some(),
 		)
 		.await;
 		if allowance.is_out() {
-			let reply = format!(
+			return InnerQueryResult::Error(format!(
 				"You are out of allowance. ({}/{})",
 				allowance, max_allowance
-			);
-			message.reply(context.http, reply).await.unwrap();
-			return;
+			));
 		}
 
 		let (history, personality) = if let Some(parent_id) = parent {
-			let Some(values) = self
-				.continue_conversation(executor, parent_id, &input)
-				.await
-			else {
+			let Some(values) = self.continue_conversation(database, parent_id, input).await else {
+				println!("A parent message with IDs {parent_id:?} was not found in the database.");
 				// Parent not found.
-				return;
+				return InnerQueryResult::ParentNotFound;
 			};
 			values
 		} else {
-			self.start_conversation(executor, &message, &input).await
+			self.start_conversation(database, user_id, input).await
 		};
 
-		let model = get_model_setting(executor, message.author.id)
+		let model = get_model_setting(database, user_id)
 			.await
 			.and_then(|name| {
 				let model = self.get_model_by_name(&name);
@@ -71,7 +189,7 @@ impl Gpt {
 		let authorization_header =
 			custom_authorization_header.unwrap_or(self.authorization_header());
 
-		let response = match self
+		let mut response = match self
 			.send(
 				&history,
 				model.name(),
@@ -83,16 +201,13 @@ impl Gpt {
 		{
 			Ok(response) => response,
 			Err(error_message) => {
-				if let Err(err) = message.reply(context.http, error_message).await {
-					eprintln!("Failed to send error message: {err:?}");
-				}
-				return;
+				return InnerQueryResult::Error(error_message);
 			}
 		};
 
 		let (allowance, cost) = spend_allowance(
-			executor,
-			message.author.id,
+			database,
+			user_id,
 			response.usage,
 			model,
 			self.daily_allowance(),
@@ -101,8 +216,6 @@ impl Gpt {
 		)
 		.await;
 
-		let guild_id = message.guild_id.unwrap();
-
 		let full_reply = format_chat_message(
 			&response.message_choices[0],
 			personality.emoji(),
@@ -110,30 +223,12 @@ impl Gpt {
 			allowance,
 			Some(model),
 		);
-		let output = &response.message_choices[0].message.content;
-		let own_message = reply(message, &context.http, full_reply).await.unwrap();
+		let output = std::mem::take(&mut response.message_choices[0].message.content);
 
-		if let Some(parent) = parent {
-			store_child_message(
-				executor,
-				&own_message,
-				guild_id,
-				parent,
-				&input,
-				output,
-				personality,
-			)
-			.await;
-		} else {
-			store_root_message(
-				executor,
-				&own_message,
-				guild_id,
-				&input,
-				output,
-				personality,
-			)
-			.await;
+		InnerQueryResult::Success {
+			full_reply,
+			output,
+			personality,
 		}
 	}
 
@@ -141,10 +236,10 @@ impl Gpt {
 	async fn start_conversation(
 		&'_ self,
 		executor: &Pool<Sqlite>,
-		message: &Message,
+		user_id: UserId,
 		input: &str,
 	) -> (Vec<ChatMessage>, Personality<'_>) {
-		let personality = get_user_personality(executor, message.author.id)
+		let personality = get_user_personality(executor, user_id)
 			.await
 			.and_then(|name| self.get_personality_by_name(&name))
 			.unwrap_or(Personality::Preset(self.default_personality()));

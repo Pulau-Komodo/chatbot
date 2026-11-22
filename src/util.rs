@@ -80,7 +80,7 @@ pub async fn interaction_followup<S>(
 	content: S,
 	ephemeral: bool,
 	always_embed: bool,
-) -> Result<(), SerenityError>
+) -> Result<Message, SerenityError>
 where
 	S: Into<String>,
 {
@@ -104,7 +104,6 @@ where
 			)
 			.await
 	}
-	.map(|_| ())
 }
 
 const MAX_CHARS: usize = 4096;
