@@ -69,6 +69,12 @@ pub fn create_translate() -> CreateCommand {
 	CreateCommand::new("translate to English").kind(CommandType::Message)
 }
 
+enum TextLanguage {
+	English,
+	NonEnglish,
+	Mix,
+}
+
 impl Gpt {
 	async fn translate_to_english(
 		&self,
@@ -112,9 +118,9 @@ impl Gpt {
 			.send_with_model(
 				&[
 					ChatMessage::system(
-						"Answer the following question with only \"Yes\" or \"No\".".to_string(),
+						"Answer the user's question in one word.".to_string(),
 					),
-					ChatMessage::user(format!("Is there any non-English text in the following text? Answer \"Yes\" if there is, answer \"No\" if there isn't. Here is the text: \"{input}\""), None),
+					ChatMessage::user(format!(r#"Is the following text in English, non-English, or a mix of both? Reply just "English" if it is in English, reply just "Non-English" if it is not in English, and reply just "Both" if it's a mix. Here is the text: "{input}""#), None),
 				],
 				self.default_model(),
 				authorization_header,
@@ -145,64 +151,77 @@ impl Gpt {
 			.message
 			.content
 			.as_str();
-		let non_english = match response {
-			"Yes" | "yes" | "Yes." => true,
-			"No" | "no" | "No." => false,
+		let language = match response {
+			"English" | "English." => TextLanguage::English,
+			"Non-English" | "Non-English." | "non-English" => TextLanguage::NonEnglish,
+			"Both" | "Both." | "both" => TextLanguage::Mix,
 			other => {
 				println!("GPT replied with \"{other}\" instead of \"Yes\" or \"No\".");
-				true
+				TextLanguage::Mix
 			}
 		};
 
-		let (history, personality) = if non_english {
-			let response = self
-			.send_with_model(
-				&[
-					ChatMessage::system(
-						"Isolate the parts of the text requested, replying only with those parts of the text.".to_string(),
-					),
-					ChatMessage::user(format!("Isolate the non-English parts of the following text: \"{input}\""), None),
-				],
-				self.default_model(),
-				authorization_header,
-			)
-			.await;
+		let (history, personality) = match language {
+			TextLanguage::English => {
+				self.start_conversation(
+					database,
+					interaction.user.id,
+					&format!("Rephrase the following text in plainer English: \"{input}\""),
+				)
+				.await
+			}
+			TextLanguage::NonEnglish => {
+				self.start_conversation(
+					database,
+					interaction.user.id,
+					&format!("Translate the following text to English: \"{input}\""),
+				)
+				.await
+			}
+			TextLanguage::Mix => {
+				let system_message = ChatMessage::system("Isolate the parts of the text requested, replying only with those parts of the text.".to_string());
+				let user_message = ChatMessage::user(
+					format!("Isolate the non-English parts of the following text: \"{input}\""),
+					None,
+				);
+				let response = self
+					.send_with_model(
+						&[system_message, user_message],
+						self.default_model(),
+						authorization_header,
+					)
+					.await;
 
-			let response = match response {
-				Err(error) => {
-					let _ = interaction_followup(context, interaction, error, false, false).await;
-					return Err(());
-				}
-				Ok(response) => response,
-			};
+				let response = match response {
+					Err(error) => {
+						let _ =
+							interaction_followup(context, interaction, error, false, false).await;
+						return Err(());
+					}
+					Ok(response) => response,
+				};
 
-			let text = &response.message_choices.first().ok_or(())?.message.content;
+				let text = &response.message_choices.first().ok_or(())?.message.content;
 
-			let (_, new_cost) = spend_allowance(
-				database,
-				interaction.user.id,
-				response.usage,
-				self.default_model(),
-				self.daily_allowance(),
-				self.accrual_days(),
-				custom_authorization_header.is_some(),
-			)
-			.await;
-			cost += new_cost;
+				let (_, new_cost) = spend_allowance(
+					database,
+					interaction.user.id,
+					response.usage,
+					self.default_model(),
+					self.daily_allowance(),
+					self.accrual_days(),
+					custom_authorization_header.is_some(),
+				)
+				.await;
+				cost += new_cost;
 
-			self.start_conversation(
-				database,
-				interaction.user.id,
-				&format!("Translate the following text to English: \"{text}\""),
-			)
-			.await
-		} else {
-			self.start_conversation(
-				database,
-				interaction.user.id,
-				&format!("Rephrase the following text in plainer English: \"{input}\""),
-			)
-			.await
+				self.start_conversation(
+					database,
+					interaction.user.id,
+					&format!("Translate the following text to English: \"{text}\""),
+				)
+				.await
+			}
 		};
 
 		let model = get_model_setting(database, interaction.user.id)
