@@ -6,7 +6,7 @@ use crate::{
 	conversations::store_root_message,
 	gpt::{ChatMessage, Gpt},
 	user_settings::get_model_setting,
-	util::{format_chat_message, interaction_followup, interaction_reply},
+	util::{flatten_message, format_chat_message, interaction_followup, interaction_reply},
 };
 
 fn take_interacted_message(interaction: &mut CommandInteraction) -> Option<Message> {
@@ -20,13 +20,13 @@ pub async fn handle_fact_check(
 	gpt: &Gpt,
 	database: &Pool<Sqlite>,
 ) -> Result<(), ()> {
-	let Some(mut message) = take_interacted_message(&mut interaction) else {
+	let Some(message) = take_interacted_message(&mut interaction) else {
 		eprintln!("Did not find a message for some reason.");
 		let _ =
 			interaction_reply(context, interaction, "Did not receive the message.", false).await;
 		return Err(());
 	};
-	let text = std::mem::take(&mut message.content);
+	let text = flatten_message(&message, &context.cache);
 	if text.is_empty() {
 		println!("Fact check message was empty.");
 		return Err(());
@@ -48,13 +48,13 @@ pub async fn handle_translate(
 	gpt: &Gpt,
 	database: &Pool<Sqlite>,
 ) -> Result<(), ()> {
-	let Some(mut message) = take_interacted_message(&mut interaction) else {
+	let Some(message) = take_interacted_message(&mut interaction) else {
 		eprintln!("Did not find a message for some reason.");
 		let _ =
 			interaction_reply(context, interaction, "Did not receive the message.", false).await;
 		return Err(());
 	};
-	let text = std::mem::take(&mut message.content);
+	let text = flatten_message(&message, &context.cache);
 	if text.is_empty() {
 		println!("Translate message was empty.");
 		return Err(());

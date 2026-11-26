@@ -1,5 +1,5 @@
 use serenity::{
-	all::{CommandInteraction, Message},
+	all::{Cache, CommandInteraction, Embed, EmbedField, Message},
 	builder::{
 		CreateEmbed, CreateInteractionResponse, CreateInteractionResponseFollowup,
 		CreateInteractionResponseMessage, CreateMessage,
@@ -168,6 +168,36 @@ pub fn ending_from_finish_reason(finish_reason: &str) -> &'static str {
 			"⁇"
 		}
 	}
+}
+
+/// Turns a message, with all of its embeds (if any) into a single string, with components separated by line break. Also replaces mentions with names.
+///
+/// Currently ignores components, because the current Serenity version doesn't support them. Also ignores fields that aren't *text* as such, like links.
+pub fn flatten_message(message: &Message, cache: &Cache) -> String {
+	itertools::Itertools::intersperse(
+		[&message.content_safe(cache)]
+			.into_iter()
+			.chain(message.embeds.iter().flat_map(flatten_embed))
+			.filter(|string| !string.is_empty())
+			.map(|string| string.as_str()),
+		"\n",
+	)
+	.collect()
+}
+
+fn flatten_embed(embed: &Embed) -> impl Iterator<Item = &String> {
+	embed
+		.author
+		.iter()
+		.map(|author| &author.name)
+		.chain(&embed.title)
+		.chain(&embed.description)
+		.chain(embed.fields.iter().flat_map(flatten_field))
+		.chain(embed.footer.as_ref().map(|footer| &footer.text))
+}
+
+fn flatten_field(field: &EmbedField) -> impl Iterator<Item = &String> {
+	[&field.name, &field.value].into_iter()
 }
 
 #[cfg(test)]
