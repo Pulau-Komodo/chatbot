@@ -168,10 +168,10 @@ async fn single_text_input_with_system_message(
 	{
 		Ok(response) => response,
 		Err(error) => {
-			let _ = interaction_followup(context, interaction, error, true, false).await;
+			let _ = interaction_followup(&context, &interaction, error, true, false).await;
 			return Ok(());
 		}
 	};
-	let _ = interaction_followup(context, interaction, response, false, true).await;
+	let _ = interaction_followup(&context, &interaction, response, false, true).await;
 	Ok(())
 }

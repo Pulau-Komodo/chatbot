@@ -11,7 +11,7 @@ use crate::{
 	allowances::{allowance_and_max, spend_allowance},
 	gpt::{ChatMessage, Gpt},
 	response_styles::Personality,
-	user_settings::{get_model_setting, get_user_personality},
+	user_settings::get_model_setting,
 	util::{format_chat_message, interaction_followup, reply},
 };
 
@@ -101,7 +101,7 @@ impl Gpt {
 		{
 			InnerQueryResult::Error(text) => {
 				eprintln!("Problem with message command: {text}");
-				interaction_followup(context, interaction, text, false, false)
+				interaction_followup(&context, &interaction, text, false, false)
 					.await
 					.map(|_| ())
 					.map_err(|_| ())
@@ -119,7 +119,7 @@ impl Gpt {
 				let guild_id = interaction.guild_id.unwrap();
 
 				let own_message =
-					interaction_followup(context, interaction, full_reply, false, false)
+					interaction_followup(&context, &interaction, full_reply, false, false)
 						.await
 						.inspect_err(|err| eprintln!("Failed to follow up on interaction: {err}"))
 						.unwrap();
@@ -234,14 +234,11 @@ impl Gpt {
 	/// Start a new conversation, creating the appropriate history, but not sending anything to GPT or to the database yet.
 	pub async fn start_conversation(
 		&'_ self,
-		executor: &Pool<Sqlite>,
+		database: &Pool<Sqlite>,
 		user_id: UserId,
 		input: &str,
 	) -> (Vec<ChatMessage>, Personality<'_>) {
-		let personality = get_user_personality(executor, user_id)
-			.await
-			.and_then(|name| self.get_personality_by_name(&name))
-			.unwrap_or(Personality::Preset(self.default_personality()));
+		let personality = self.get_user_personality(database, user_id).await;
 		let history = [
 			ChatMessage::system(personality.system_message().to_string()),
 			ChatMessage::user(input.to_string(), None),
@@ -253,16 +250,16 @@ impl Gpt {
 	/// Attempt to continue an existing conversation from a reply.
 	async fn continue_conversation(
 		&'_ self,
-		executor: &Pool<Sqlite>,
+		database: &Pool<Sqlite>,
 		parent: MessageIds,
 		input: &str,
 	) -> Option<(Vec<ChatMessage>, Personality<'_>)> {
-		let personality = get_message_personality(executor, parent)
+		let personality = get_message_personality(database, parent)
 			.await
 			.and_then(|per| self.get_personality_by_name(&per))
 			.unwrap_or(Personality::Preset(self.default_personality()));
 		let mut history =
-			get_history_from_database(executor, parent, personality.system_message().to_string())
+			get_history_from_database(database, parent, personality.system_message().to_string())
 				.await;
 		if history.len() == 1 {
 			// Found no actual history, so ignore this message. This most typically happens when replying to a bot message that was not a GPT response, like an error message.

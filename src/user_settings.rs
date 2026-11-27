@@ -103,7 +103,7 @@ pub async fn command_set_model(
 			)
 		}
 	};
-	let _ = interaction_reply(context, interaction, output, true).await;
+	let _ = interaction_reply(&context, &interaction, output, true).await;
 	Ok(())
 }
 
@@ -195,8 +195,8 @@ pub async fn command_set_personality(
 
 	if current_personality.as_deref() == new_personality {
 		let _ = interaction_reply(
-			context,
-			interaction,
+			&context,
+			&interaction,
 			"The personality is already set to that.",
 			true,
 		)
@@ -208,7 +208,7 @@ pub async fn command_set_personality(
 		Some(name) => format!("Personality for future new conversations set to {name}."),
 		None => String::from("Personality for future new conversations reset to default."),
 	};
-	let _ = interaction_reply(context, interaction, output, true).await;
+	let _ = interaction_reply(&context, &interaction, output, true).await;
 	Ok(())
 }
 
@@ -244,8 +244,8 @@ pub async fn command_set_custom_personality(
 		.any(|role| member.roles.contains(role))
 	{
 		let _ = interaction_reply(
-			context,
-			interaction,
+			&context,
+			&interaction,
 			"You do not have a role that allows you to use this command.",
 			true,
 		)
@@ -267,7 +267,7 @@ pub async fn command_set_custom_personality(
 	)
 	.await;
 
-	let _ = interaction_reply(context, interaction, "Custom personality set.", false).await;
+	let _ = interaction_reply(&context, &interaction, "Custom personality set.", false).await;
 
 	Ok(())
 }

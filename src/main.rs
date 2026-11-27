@@ -13,6 +13,7 @@ mod config;
 mod conversations;
 mod database;
 mod discord_event_handler;
+mod error;
 mod gpt;
 mod message_commands;
 mod one_off_response;

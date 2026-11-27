@@ -39,8 +39,8 @@ where
 
 /// Replies to an interaction, putting the text into an embed if it's too long.
 pub async fn interaction_reply<S>(
-	context: Context,
-	interaction: CommandInteraction,
+	context: &Context,
+	interaction: &CommandInteraction,
 	content: S,
 	ephemeral: bool,
 ) -> Result<(), SerenityError>
@@ -75,8 +75,8 @@ where
 
 /// Follows up on an interaction reply (typically a defer), putting the text into an embed if it's too long.
 pub async fn interaction_followup<S>(
-	context: Context,
-	interaction: CommandInteraction,
+	context: &Context,
+	interaction: &CommandInteraction,
 	content: S,
 	ephemeral: bool,
 	always_embed: bool,
@@ -209,7 +209,7 @@ mod tests {
 	#[test]
 	fn truncate() {
 		let response = MessageChoice {
-			message: ChatMessage::assistant(['A'; 5000].into_iter().collect()),
+			message: ChatMessage::assistant(['A'; 5000].into_iter().collect::<String>()),
 			finish_reason: String::from("stop"),
 			index: 0,
 		};

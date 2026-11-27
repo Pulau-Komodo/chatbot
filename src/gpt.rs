@@ -7,12 +7,15 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize};
 use serenity::all::{RoleId, UserId};
+use sqlx::{Pool, Sqlite};
 use std::{collections::HashMap, fmt::Display};
 
 use crate::{
+	allowances::{Allowance, spend_allowance},
 	config::{Config, CustomApiKeys},
 	one_off_response::OneOffCommand,
 	response_styles::{Personality, PersonalityPreset, extract_custom},
+	user_settings::{get_model_setting, get_user_personality},
 };
 
 const TEMPERATURE: f32 = 0.5;
@@ -58,6 +61,46 @@ impl Gpt {
 			custom_authorization_headers: custom_api_keys.into_headers(),
 			config,
 		})
+	}
+
+	/// Convenience method for sending a specific system message and user message with the default model, as well as charging the cost to the user and returning what it was. It replies with only the first message choice.
+	///
+	/// I'm calling this an internal query because it's meant for custom queries not written by the user, and also not necessarily output to the user.
+	pub async fn internal_query(
+		&self,
+		database: &Pool<Sqlite>,
+		system_message: &str,
+		user_message: &str,
+		user_id: UserId,
+		custom_authorization_header: Option<&HeaderValue>,
+	) -> Result<(MessageChoice, Allowance), String> {
+		let model = self.default_model();
+
+		let mut response = self
+			.send_with_model(
+				&[
+					ChatMessage::system(system_message),
+					ChatMessage::user(user_message, None),
+				],
+				model,
+				custom_authorization_header.unwrap_or(self.authorization_header()),
+			)
+			.await?;
+
+		let (_, cost) = spend_allowance(
+			database,
+			user_id,
+			response.usage,
+			model,
+			self.daily_allowance(),
+			self.accrual_days(),
+			custom_authorization_header.is_some(),
+		)
+		.await;
+
+		let message = response.message_choices.swap_remove(0);
+
+		Ok((message, cost))
 	}
 
 	/// Same as `send` but a nicer, more specific interface.
@@ -203,6 +246,24 @@ impl Gpt {
 	pub fn prototyping_roles(&self) -> &Vec<RoleId> {
 		&self.config.prototyping_roles
 	}
+	/// Get the user's set personality, or the default one if none was set.
+	pub async fn get_user_personality(
+		&'_ self,
+		database: &Pool<Sqlite>,
+		user_id: UserId,
+	) -> Personality<'_> {
+		get_user_personality(database, user_id)
+			.await
+			.and_then(|name| self.get_personality_by_name(&name))
+			.unwrap_or(Personality::Preset(self.default_personality()))
+	}
+	/// Get the user's set model, or the default if none was set.
+	pub async fn get_user_model(&self, database: &Pool<Sqlite>, user_id: UserId) -> &GptModel {
+		get_model_setting(database, user_id)
+			.await
+			.and_then(|name| self.get_model_by_name(&name))
+			.unwrap_or(self.default_model())
+	}
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -286,24 +347,24 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
-	pub fn system(content: String) -> Self {
+	pub fn system(content: impl Into<String>) -> Self {
 		Self {
 			role: Role::Developer,
-			content,
+			content: content.into(),
 			name: None,
 		}
 	}
-	pub fn assistant(content: String) -> Self {
+	pub fn assistant(content: impl Into<String>) -> Self {
 		Self {
 			role: Role::Assistant,
-			content,
+			content: content.into(),
 			name: None,
 		}
 	}
-	pub fn user(content: String, name: Option<String>) -> Self {
+	pub fn user(content: impl Into<String>, name: Option<String>) -> Self {
 		Self {
 			role: Role::User,
-			content,
+			content: content.into(),
 			name,
 		}
 	}

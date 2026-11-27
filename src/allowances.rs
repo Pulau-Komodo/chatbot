@@ -204,7 +204,7 @@ pub async fn command_check(
 		Allowance::check(executor, interaction.user.id, daily_allowance, accrual_days).await;
 	let max_allowance = Allowance::new_max(daily_allowance, accrual_days);
 	let content = format!("You have {} out of {} left.", allowance, max_allowance);
-	interaction_reply(context, interaction, content, false)
+	interaction_reply(&context, &interaction, content, false)
 		.await
 		.unwrap();
 	Ok(())
@@ -263,7 +263,7 @@ pub async fn command_expenditure(
 	} else {
 		format!("Everyone combined has used {} millidollars.", millidollars)
 	};
-	interaction_reply(context, interaction, content, false)
+	interaction_reply(&context, &interaction, content, false)
 		.await
 		.unwrap();
 	Ok(())
