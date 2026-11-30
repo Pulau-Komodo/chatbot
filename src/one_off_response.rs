@@ -95,14 +95,11 @@ impl Gpt {
 			None => self.get_user_model(executor, user).await,
 		};
 
-		let authorization_header =
-			custom_authorization_header.unwrap_or(self.authorization_header());
-
 		let response = self
 			.send_with_model(
 				&Conversation::new(system_message, input),
 				model,
-				authorization_header,
+				custom_authorization_header,
 			)
 			.await?;
 

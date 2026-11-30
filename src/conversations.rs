@@ -263,11 +263,8 @@ impl Gpt {
 
 		let model = self.get_user_model(database, user_id).await;
 
-		let authorization_header =
-			custom_authorization_header.unwrap_or(self.authorization_header());
-
 		let mut response = match self
-			.send_with_model(&history, model, authorization_header)
+			.send_with_model(&history, model, custom_authorization_header)
 			.await
 		{
 			Ok(response) => response,

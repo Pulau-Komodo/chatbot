@@ -81,7 +81,7 @@ impl Gpt {
 			.send_with_model(
 				&Conversation::new(system_message, user_message),
 				model,
-				custom_authorization_header.unwrap_or(self.authorization_header()),
+				custom_authorization_header,
 			)
 			.await?;
 
@@ -106,14 +106,14 @@ impl Gpt {
 		&self,
 		history: &Conversation,
 		model: &GptModel,
-		authorization_header: &HeaderValue,
+		custom_authorization_header: Option<&HeaderValue>,
 	) -> Result<CompletionResponse, String> {
 		self.send(
 			history,
 			model.name(),
 			model.api_version(),
 			model.reasoning_effort(),
-			authorization_header,
+			custom_authorization_header.unwrap_or(self.authorization_header()),
 		)
 		.await
 	}
