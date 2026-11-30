@@ -8,9 +8,9 @@ use sqlx::{Pool, Sqlite};
 
 use crate::{
 	allowances::{allowance_and_max, spend_allowance},
-	gpt::{ChatMessage, Gpt},
-	user_settings::get_model_setting,
-	util::{format_chat_message, interaction_followup},
+	conversations::Conversation,
+	gpt::Gpt,
+	util::{CommandInteractionExt as _, format_chat_message},
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -92,24 +92,16 @@ impl Gpt {
 			Some(name) => self
 				.get_model_by_name(name)
 				.expect("The model override model was not present"),
-			None => get_model_setting(executor, user)
-				.await
-				.and_then(|name| self.get_model_by_name(&name))
-				.unwrap_or(self.default_model()),
+			None => self.get_user_model(executor, user).await,
 		};
 
 		let authorization_header =
 			custom_authorization_header.unwrap_or(self.authorization_header());
 
 		let response = self
-			.send(
-				&[
-					ChatMessage::system(system_message.to_string()),
-					ChatMessage::user(input.to_string(), None),
-				],
-				model.name(),
-				model.api_version(),
-				model.reasoning_effort(),
+			.send_with_model(
+				&Conversation::new(system_message, input),
+				model,
 				authorization_header,
 			)
 			.await?;
@@ -168,10 +160,12 @@ async fn single_text_input_with_system_message(
 	{
 		Ok(response) => response,
 		Err(error) => {
-			let _ = interaction_followup(&context, &interaction, error, true, false).await;
+			let _ = interaction.followup_ext(&context, error, true, false).await;
 			return Ok(());
 		}
 	};
-	let _ = interaction_followup(&context, &interaction, response, false, true).await;
+	let _ = interaction
+		.followup_ext(&context, response, false, true)
+		.await;
 	Ok(())
 }

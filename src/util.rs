@@ -1,3 +1,4 @@
+use extend::ext;
 use serenity::{
 	all::{Cache, CommandInteraction, Embed, EmbedField, Message},
 	builder::{
@@ -5,7 +6,6 @@ use serenity::{
 		CreateInteractionResponseMessage, CreateMessage,
 	},
 	constants,
-	http::Http,
 	prelude::{Context, SerenityError},
 };
 
@@ -14,44 +14,44 @@ use crate::{
 	gpt::{GptModel, MessageChoice},
 };
 
-/// Replies to a message, without pinging, putting the text into an embed if it's too long.
-pub async fn reply<S>(message: Message, http: &Http, content: S) -> Result<Message, SerenityError>
-where
-	S: Into<String>,
-{
-	let content: String = content.into();
-	let message_builder = CreateMessage::new().reference_message(&message);
-	if content.chars().count() <= constants::MESSAGE_CODE_LIMIT {
-		message
-			.channel_id
-			.send_message(http, message_builder.content(content))
-			.await
-	} else {
-		message
-			.channel_id
-			.send_message(
-				http,
-				message_builder.add_embed(CreateEmbed::new().description(content)),
-			)
-			.await
+#[ext]
+pub impl Message {
+	/// Replies to a message, without pinging, putting the text into an embed if it's too long.
+	async fn reply_ext(
+		&self,
+		context: &Context,
+		content: impl Into<String>,
+	) -> Result<Message, SerenityError> {
+		let content: String = content.into();
+		let message_builder = CreateMessage::new().reference_message(self);
+		if content.chars().count() <= constants::MESSAGE_CODE_LIMIT {
+			self.channel_id
+				.send_message(context, message_builder.content(content))
+				.await
+		} else {
+			self.channel_id
+				.send_message(
+					context,
+					message_builder.add_embed(CreateEmbed::new().description(content)),
+				)
+				.await
+		}
 	}
 }
 
-/// Replies to an interaction, putting the text into an embed if it's too long.
-pub async fn interaction_reply<S>(
-	context: &Context,
-	interaction: &CommandInteraction,
-	content: S,
-	ephemeral: bool,
-) -> Result<(), SerenityError>
-where
-	S: Into<String>,
-{
-	let content: String = content.into();
-	if content.chars().count() <= constants::MESSAGE_CODE_LIMIT {
-		interaction
-			.create_response(
-				&context.http,
+#[ext]
+pub impl CommandInteraction {
+	/// Replies to an interaction, putting the text into an embed if it's too long.
+	async fn reply_ext(
+		&self,
+		context: &Context,
+		content: impl Into<String>,
+		ephemeral: bool,
+	) -> Result<(), SerenityError> {
+		let content: String = content.into();
+		if content.chars().count() <= constants::MESSAGE_CODE_LIMIT {
+			self.create_response(
+				context,
 				CreateInteractionResponse::Message(
 					CreateInteractionResponseMessage::new()
 						.content(content)
@@ -59,10 +59,9 @@ where
 				),
 			)
 			.await
-	} else {
-		interaction
-			.create_response(
-				&context.http,
+		} else {
+			self.create_response(
+				context,
 				CreateInteractionResponse::Message(
 					CreateInteractionResponseMessage::new()
 						.embed(CreateEmbed::new().description(content))
@@ -70,39 +69,35 @@ where
 				),
 			)
 			.await
+		}
 	}
-}
 
-/// Follows up on an interaction reply (typically a defer), putting the text into an embed if it's too long.
-pub async fn interaction_followup<S>(
-	context: &Context,
-	interaction: &CommandInteraction,
-	content: S,
-	ephemeral: bool,
-	always_embed: bool,
-) -> Result<Message, SerenityError>
-where
-	S: Into<String>,
-{
-	let content: String = content.into();
-	if !always_embed && content.chars().count() <= constants::MESSAGE_CODE_LIMIT {
-		interaction
-			.create_followup(
+	/// Follows up on an interaction reply (typically a defer), putting the text into an embed if it's too long.
+	async fn followup_ext(
+		&self,
+		context: &Context,
+		content: impl Into<String>,
+		ephemeral: bool,
+		always_embed: bool,
+	) -> Result<Message, SerenityError> {
+		let content: String = content.into();
+		if !always_embed && content.chars().count() <= constants::MESSAGE_CODE_LIMIT {
+			self.create_followup(
 				&context.http,
 				CreateInteractionResponseFollowup::new()
 					.content(content)
 					.ephemeral(ephemeral),
 			)
 			.await
-	} else {
-		interaction
-			.create_followup(
+		} else {
+			self.create_followup(
 				&context.http,
 				CreateInteractionResponseFollowup::new()
 					.embed(CreateEmbed::new().description(content))
 					.ephemeral(ephemeral),
 			)
 			.await
+		}
 	}
 }
 

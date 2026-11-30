@@ -6,7 +6,7 @@ use crate::{
 	conversations::store_root_message,
 	error::InteractionError,
 	gpt::Gpt,
-	util::{flatten_message, format_chat_message, interaction_followup, interaction_reply},
+	util::{CommandInteractionExt as _, flatten_message, format_chat_message},
 };
 
 fn take_interacted_message(interaction: &mut CommandInteraction) -> Option<Message> {
@@ -22,13 +22,9 @@ pub async fn handle_fact_check(
 ) -> Result<(), ()> {
 	let Some(message) = take_interacted_message(&mut interaction) else {
 		eprintln!("Did not find a message for some reason.");
-		let _ = interaction_reply(
-			&context,
-			&interaction,
-			"Did not receive the message.",
-			false,
-		)
-		.await;
+		let _ = interaction
+			.reply_ext(&context, "Did not receive the message.", false)
+			.await;
 		return Err(());
 	};
 	let text = flatten_message(&message, &context.cache);
@@ -55,13 +51,9 @@ pub async fn handle_translate(
 ) -> Result<(), ()> {
 	let Some(message) = take_interacted_message(&mut interaction) else {
 		eprintln!("Did not find a message for some reason.");
-		let _ = interaction_reply(
-			&context,
-			&interaction,
-			"Did not receive the message.",
-			false,
-		)
-		.await;
+		let _ = interaction
+			.reply_ext(&context, "Did not receive the message.", false)
+			.await;
 		return Err(());
 	};
 	let text = flatten_message(&message, &context.cache);
@@ -202,7 +194,8 @@ impl Gpt {
 
 		let guild_id = interaction.guild_id.unwrap();
 
-		let own_message = interaction_followup(context, interaction, full_reply, false, false)
+		let own_message = interaction
+			.followup_ext(context, full_reply, false, false)
 			.await
 			.inspect_err(|err| eprintln!("Failed to follow up on interaction: {err}"))
 			.map_err(|_| InteractionError::DoNothing)?;

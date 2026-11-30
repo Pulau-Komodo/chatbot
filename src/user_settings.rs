@@ -5,7 +5,7 @@ use serenity::{
 };
 use sqlx::{Pool, Sqlite, query};
 
-use crate::{gpt::Gpt, response_styles::wrap_custom, util::interaction_reply};
+use crate::{gpt::Gpt, response_styles::wrap_custom, util::CommandInteractionExt as _};
 
 // Model
 
@@ -103,7 +103,7 @@ pub async fn command_set_model(
 			)
 		}
 	};
-	let _ = interaction_reply(&context, &interaction, output, true).await;
+	let _ = interaction.reply_ext(&context, output, true).await;
 	Ok(())
 }
 
@@ -194,13 +194,9 @@ pub async fn command_set_personality(
 		.and_then(|option| option.value.as_str());
 
 	if current_personality.as_deref() == new_personality {
-		let _ = interaction_reply(
-			&context,
-			&interaction,
-			"The personality is already set to that.",
-			true,
-		)
-		.await;
+		let _ = interaction
+			.reply_ext(&context, "The personality is already set to that.", true)
+			.await;
 		return Ok(());
 	}
 	set_personality(executor, interaction.user.id, new_personality).await;
@@ -208,7 +204,7 @@ pub async fn command_set_personality(
 		Some(name) => format!("Personality for future new conversations set to {name}."),
 		None => String::from("Personality for future new conversations reset to default."),
 	};
-	let _ = interaction_reply(&context, &interaction, output, true).await;
+	let _ = interaction.reply_ext(&context, output, true).await;
 	Ok(())
 }
 
@@ -243,13 +239,13 @@ pub async fn command_set_custom_personality(
 		.iter()
 		.any(|role| member.roles.contains(role))
 	{
-		let _ = interaction_reply(
-			&context,
-			&interaction,
-			"You do not have a role that allows you to use this command.",
-			true,
-		)
-		.await;
+		let _ = interaction
+			.reply_ext(
+				&context,
+				"You do not have a role that allows you to use this command.",
+				true,
+			)
+			.await;
 		return Ok(());
 	}
 
@@ -267,7 +263,9 @@ pub async fn command_set_custom_personality(
 	)
 	.await;
 
-	let _ = interaction_reply(&context, &interaction, "Custom personality set.", false).await;
+	let _ = interaction
+		.reply_ext(&context, "Custom personality set.", false)
+		.await;
 
 	Ok(())
 }

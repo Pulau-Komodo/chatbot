@@ -1,9 +1,6 @@
 use serenity::all::{CommandInteraction, Context};
 
-use crate::{
-	allowances::Allowance,
-	util::{interaction_followup, interaction_reply},
-};
+use crate::{allowances::Allowance, util::CommandInteractionExt as _};
 
 pub enum InteractionError {
 	/// An error that should be output as an interaction reply.
@@ -25,25 +22,25 @@ impl InteractionError {
 	pub async fn handle(self, context: &Context, interaction: &CommandInteraction) {
 		match self {
 			Self::_Reply(text) => {
-				let _ = interaction_reply(context, interaction, text, false).await;
+				let _ = interaction.reply_ext(context, text, false).await;
 			}
 			Self::OutOfAllowance {
 				allowance,
 				max_allowance,
 			} => {
-				let _ = interaction_reply(
-					context,
-					interaction,
-					format!(
-						"You are out of allowance. ({}/{})",
-						allowance, max_allowance
-					),
-					true,
-				)
-				.await;
+				let _ = interaction
+					.reply_ext(
+						context,
+						format!(
+							"You are out of allowance. ({}/{})",
+							allowance, max_allowance
+						),
+						true,
+					)
+					.await;
 			}
 			Self::FollowUp(text) => {
-				let _ = interaction_followup(context, interaction, text, false, false).await;
+				let _ = interaction.followup_ext(context, text, false, false).await;
 			}
 			Self::Log(text) => eprintln!("{text}"),
 			Self::DoNothing => (),

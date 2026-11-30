@@ -8,7 +8,7 @@ use serenity::{model::prelude::UserId, prelude::Context};
 use sqlx::{Pool, Sqlite, query};
 
 use crate::gpt::{GptModel, TokenUsage};
-use crate::util::interaction_reply;
+use crate::util::CommandInteractionExt as _;
 
 /// The allowance a user gets over time each day, in nanodollars, by default.
 pub const DEFAULT_DAILY_ALLOWANCE: u32 = 2_500_000;
@@ -204,7 +204,8 @@ pub async fn command_check(
 		Allowance::check(executor, interaction.user.id, daily_allowance, accrual_days).await;
 	let max_allowance = Allowance::new_max(daily_allowance, accrual_days);
 	let content = format!("You have {} out of {} left.", allowance, max_allowance);
-	interaction_reply(&context, &interaction, content, false)
+	interaction
+		.reply_ext(&context, content, false)
 		.await
 		.unwrap();
 	Ok(())
@@ -263,7 +264,8 @@ pub async fn command_expenditure(
 	} else {
 		format!("Everyone combined has used {} millidollars.", millidollars)
 	};
-	interaction_reply(&context, &interaction, content, false)
+	interaction
+		.reply_ext(&context, content, false)
 		.await
 		.unwrap();
 	Ok(())

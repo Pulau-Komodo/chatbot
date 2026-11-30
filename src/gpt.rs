@@ -13,6 +13,7 @@ use std::{collections::HashMap, fmt::Display};
 use crate::{
 	allowances::{Allowance, spend_allowance},
 	config::{Config, CustomApiKeys},
+	conversations::{Conversation, MessageIds, get_message_personality},
 	one_off_response::OneOffCommand,
 	response_styles::{Personality, PersonalityPreset, extract_custom},
 	user_settings::{get_model_setting, get_user_personality},
@@ -78,10 +79,7 @@ impl Gpt {
 
 		let mut response = self
 			.send_with_model(
-				&[
-					ChatMessage::system(system_message),
-					ChatMessage::user(user_message, None),
-				],
+				&Conversation::new(system_message, user_message),
 				model,
 				custom_authorization_header.unwrap_or(self.authorization_header()),
 			)
@@ -106,7 +104,7 @@ impl Gpt {
 	/// Same as `send` but a nicer, more specific interface.
 	pub async fn send_with_model(
 		&self,
-		history: &[ChatMessage],
+		history: &Conversation,
 		model: &GptModel,
 		authorization_header: &HeaderValue,
 	) -> Result<CompletionResponse, String> {
@@ -123,7 +121,7 @@ impl Gpt {
 	/// Sends a conversation to the API and gets the next message.
 	pub async fn send(
 		&self,
-		history: &[ChatMessage],
+		history: &Conversation,
 		model: &str,
 		api_version: u32,
 		reasoning_effort: Option<&str>,
@@ -264,6 +262,17 @@ impl Gpt {
 			.and_then(|name| self.get_model_by_name(&name))
 			.unwrap_or(self.default_model())
 	}
+	/// Get the message's personality from the database, or default if the personality is not found in config.
+	pub async fn get_message_personality(
+		&'_ self,
+		database: &Pool<Sqlite>,
+		parent: MessageIds,
+	) -> Personality<'_> {
+		get_message_personality(database, parent)
+			.await
+			.and_then(|per| self.get_personality_by_name(&per))
+			.unwrap_or(Personality::Preset(self.default_personality()))
+	}
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -371,12 +380,12 @@ impl ChatMessage {
 }
 
 /// A request struct sent to the API to request a message completion
-#[derive(Debug, Clone, PartialEq, PartialOrd, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CompletionRequest<'a> {
 	/// The model to be used, currently `gpt-3.5-turbo`, but may change in future
 	pub model: &'a str,
 	/// The message history, including the message that requires completion, which should be the last one
-	pub messages: &'a [ChatMessage],
+	pub messages: Option<&'a Conversation>,
 	/// The extra randomness of response
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub temperature: Option<f32>,
@@ -395,7 +404,7 @@ impl<'a> CompletionRequest<'a> {
 
 		Self {
 			model,
-			messages: &[],
+			messages: None,
 			temperature: (!is_new_api && !is_search_api).then_some(TEMPERATURE),
 			max_completion_tokens: if reasoning_effort.is_none_or(|effort| effort == "none") {
 				MAX_TOKENS * 4
@@ -406,8 +415,8 @@ impl<'a> CompletionRequest<'a> {
 			reasoning_effort,
 		}
 	}
-	pub fn with_messages(mut self, messages: &'a [ChatMessage]) -> Self {
-		self.messages = messages;
+	pub fn with_messages(mut self, messages: &'a Conversation) -> Self {
+		self.messages = Some(messages);
 		self
 	}
 }
