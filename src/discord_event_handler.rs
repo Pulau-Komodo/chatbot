@@ -2,7 +2,13 @@ use itertools::Itertools;
 use serenity::{all::Cache, async_trait, model::prelude::*, prelude::*};
 use sqlx::{Pool, Sqlite, query};
 
-use crate::{allowances, conversations::MessageIds, gpt::Gpt, message_commands, user_settings};
+use crate::{
+	allowances,
+	conversations::MessageIds,
+	gpt::{CommandKind, Gpt},
+	message_commands::CommandContext,
+	user_settings,
+};
 
 /// If there is a mention on either end of the string, removes it and trims. Removes only one mention.
 fn strip_mention<'l>(text: &'l str, mentions: &[String]) -> Option<&'l str> {
@@ -315,34 +321,27 @@ impl EventHandler for DiscordEventHandler {
 					)
 					.await
 				}
-				"fact check" => {
-					message_commands::handle_fact_check(
-						context,
-						interaction,
-						&self.gpt,
-						&self.database,
-					)
-					.await
-				}
-				"translate to English" => {
-					message_commands::handle_translate(
-						context,
-						interaction,
-						&self.gpt,
-						&self.database,
-					)
-					.await
-				}
-				name => {
-					if let Some(one_off) = self.gpt.get_one_off_by_name(name) {
+				name => match self.gpt.get_command_by_name(name) {
+					Some(CommandKind::OneOffCommand(one_off)) => {
 						one_off
 							.handle(context, interaction, &self.gpt, &self.database)
 							.await
-					} else {
+					}
+					Some(CommandKind::MessageCommand(message_command)) => {
+						message_command
+							.handle(CommandContext::new(
+								&context,
+								&interaction,
+								&self.gpt,
+								&self.database,
+							))
+							.await
+					}
+					None => {
 						eprintln!("Received unknown command: {}", name);
 						Err(())
 					}
-				}
+				},
 			};
 		}
 	}
@@ -375,8 +374,9 @@ impl EventHandler for DiscordEventHandler {
 			for one_off in self.gpt.one_offs() {
 				commands.push(one_off.create());
 			}
-			commands.push(message_commands::create_fact_check());
-			commands.push(message_commands::create_translate());
+			for message_command in self.gpt.message_commands() {
+				commands.push(message_command.create());
+			}
 			for guild in context.cache.guilds() {
 				let commands = guild
 					.set_commands(&context.http, commands.clone())
@@ -384,7 +384,7 @@ impl EventHandler for DiscordEventHandler {
 					.unwrap();
 				let command_names = commands.into_iter().map(|command| command.name).join(", ");
 				println!(
-					"I now have the following guild slash commands in guild {}: {}",
+					"I now have the following guild commands in guild {}: {}",
 					guild.get(),
 					command_names
 				);

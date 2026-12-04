@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use serenity::{
-	all::{Cache, ChannelId, CommandInteraction, GuildId, UserId},
+	all::{Cache, ChannelId, GuildId, UserId},
 	model::prelude::{Message, MessageId},
 	prelude::Context,
 };
@@ -12,7 +12,7 @@ use crate::{
 	allowances::{allowance_and_max, spend_allowance},
 	gpt::{ChatMessage, Gpt},
 	response_styles::Personality,
-	util::{CommandInteractionExt, MessageExt as _, format_chat_message},
+	util::{MessageExt as _, format_chat_message},
 };
 
 /// A conversation between a user and GPT. Always starts with a system message and user message, then zero or more pairs of an assistant message and a user message.
@@ -155,63 +155,6 @@ impl Gpt {
 					)
 					.await;
 				}
-			}
-		}
-	}
-
-	/// Start a conversation triggered by a message command.
-	pub async fn query_from_message_command(
-		&self,
-		database: &Pool<Sqlite>,
-		context: Context,
-		input: String,
-		interaction: CommandInteraction,
-	) -> Result<(), ()> {
-		interaction.defer(&context).await.map_err(|err| {
-			eprintln!("Problem with deferring: {err}");
-		})?;
-
-		match self
-			.query_inner(database, &input, interaction.user.id, None)
-			.await
-		{
-			InnerQueryResult::Error(text) => {
-				eprintln!("Problem with message command: {text}");
-				interaction
-					.followup_ext(&context, text, false, false)
-					.await
-					.map(|_| ())
-					.map_err(|_| ())
-			}
-			InnerQueryResult::ParentNotFound => {
-				eprintln!("Ran into \"parent not found\" on message command");
-				let _ = interaction.delete_response(&context.http).await;
-				Err(())
-			}
-			InnerQueryResult::Success {
-				full_reply,
-				output,
-				personality,
-			} => {
-				let guild_id = interaction.guild_id.unwrap();
-
-				let own_message = interaction
-					.followup_ext(&context, full_reply, false, false)
-					.await
-					.inspect_err(|err| eprintln!("Failed to follow up on interaction: {err}"))
-					.unwrap();
-
-				store_root_message(
-					database,
-					&own_message,
-					guild_id,
-					&input,
-					&output,
-					personality,
-				)
-				.await;
-
-				Ok(())
 			}
 		}
 	}

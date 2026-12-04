@@ -14,6 +14,7 @@ use crate::{
 	allowances::{Allowance, spend_allowance},
 	config::{Config, CustomApiKeys},
 	conversations::{Conversation, MessageIds, get_message_personality},
+	message_commands::MessageCommand,
 	one_off_response::OneOffCommand,
 	response_styles::{Personality, PersonalityPreset, extract_custom},
 	user_settings::{get_model_setting, get_user_personality},
@@ -232,14 +233,31 @@ impl Gpt {
 	pub fn personalities(&self) -> &Vec<PersonalityPreset> {
 		&self.config.personalities
 	}
-	pub fn get_one_off_by_name(&self, name: &str) -> Option<&OneOffCommand> {
+	pub fn get_command_by_name(&self, name: &str) -> Option<CommandKind<'_>> {
+		self.get_one_off_by_name(name)
+			.map(CommandKind::OneOffCommand)
+			.or_else(|| {
+				self.get_message_command_by_name(name)
+					.map(CommandKind::MessageCommand)
+			})
+	}
+	fn get_one_off_by_name(&self, name: &str) -> Option<&OneOffCommand> {
 		self.config
 			.one_offs
 			.iter()
 			.find(|one_off| one_off.name() == name)
 	}
+	fn get_message_command_by_name(&self, name: &str) -> Option<&MessageCommand> {
+		self.config
+			.message_commands
+			.iter()
+			.find(|message_command| message_command.name() == name)
+	}
 	pub fn one_offs(&self) -> &Vec<OneOffCommand> {
 		&self.config.one_offs
+	}
+	pub fn message_commands(&self) -> &[MessageCommand] {
+		&self.config.message_commands
 	}
 	pub fn prototyping_roles(&self) -> &Vec<RoleId> {
 		&self.config.prototyping_roles
@@ -275,7 +293,12 @@ impl Gpt {
 	}
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub enum CommandKind<'l> {
+	OneOffCommand(&'l OneOffCommand),
+	MessageCommand(&'l MessageCommand),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct GptModel {
 	name: String,
 	friendly_name: String,

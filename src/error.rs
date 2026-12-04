@@ -4,7 +4,7 @@ use crate::{allowances::Allowance, util::CommandInteractionExt as _};
 
 pub enum InteractionError {
 	/// An error that should be output as an interaction reply.
-	_Reply(String),
+	Reply(String),
 	/// An out-of-allowance error, which should be output as an interaction reply.
 	OutOfAllowance {
 		allowance: Allowance,
@@ -21,7 +21,7 @@ pub enum InteractionError {
 impl InteractionError {
 	pub async fn handle(self, context: &Context, interaction: &CommandInteraction) {
 		match self {
-			Self::_Reply(text) => {
+			Self::Reply(text) => {
 				let _ = interaction.reply_ext(context, text, false).await;
 			}
 			Self::OutOfAllowance {

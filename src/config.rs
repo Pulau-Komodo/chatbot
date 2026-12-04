@@ -7,6 +7,7 @@ use serenity::all::{RoleId, UserId};
 use crate::{
 	allowances::{DEFAULT_ACCRUAL_DAYS, DEFAULT_DAILY_ALLOWANCE},
 	gpt::GptModel,
+	message_commands::MessageCommand,
 	one_off_response::OneOffCommand,
 	response_styles::{PersonalityPreset, extract_custom},
 };
@@ -20,6 +21,7 @@ pub struct Config {
 	pub search_models: Vec<GptModel>,
 	pub personalities: Vec<PersonalityPreset>,
 	pub one_offs: Vec<OneOffCommand>,
+	pub message_commands: Vec<MessageCommand>,
 	pub prototyping_roles: Vec<RoleId>,
 }
 
@@ -54,6 +56,7 @@ impl From<PartialConfig> for Config {
 				.personalities
 				.expect("There needs to be a personalities field, with at least one personality."),
 			one_offs: value.one_offs.unwrap_or_default(),
+			message_commands: value.message_commands.unwrap_or_default(),
 			prototyping_roles: value.prototyping_roles.unwrap_or_default(),
 		};
 		if config.personalities.is_empty() {
@@ -83,6 +86,7 @@ struct PartialConfig {
 	search_models: Option<Vec<GptModel>>,
 	personalities: Option<Vec<PersonalityPreset>>,
 	one_offs: Option<Vec<OneOffCommand>>,
+	message_commands: Option<Vec<MessageCommand>>,
 	prototyping_roles: Option<Vec<RoleId>>,
 }
 
@@ -140,5 +144,16 @@ impl CustomApiKeysFile {
 	fn from_file<P: AsRef<Path>>(path: P) -> Self {
 		toml::from_str(&fs::read_to_string(path).expect("Failed to read custom tokens file."))
 			.expect("Failed to parse custom tokens file.")
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn try_deserialize() {
+		let config = Config::from_file("config.toml");
+		println!("{config:?}");
 	}
 }

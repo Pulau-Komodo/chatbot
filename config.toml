@@ -7,7 +7,7 @@ accrual_days = 4.0
 # Name is what will be sent to the API. Friendly name is what will be displayed to users.
 # Costs are in nanodollars / token. OpenAI reports dollars / 1_000_000 tokens; multiply by 1_000 to get nanodollars / token.
 # At most one can be marked explicitly as the default model. If none are marked default, the top model is default.
-# Changing anything except `api_version` necessitates re-registering commands.
+# Changing anything except `api_version`, `reasoning_effort` or default necessitates re-registering commands.
 models = [
 	{ name = "gpt-4o-mini", friendly_name = "GPT-4o mini", input_cost = 150, output_cost = 600, api_version = 1 },
 	{ name = "gpt-4o", friendly_name = "GPT-4o", input_cost = 2_500, output_cost = 10_000, api_version = 1 },
@@ -60,7 +60,23 @@ one_offs = [
 	{ name = "gptdictionary", emoji = "📖", description = "Provides a dictionary entry for the given term.", argument = "term", argument_description = "The term to get a dictionary entry for.", system_message = "You are a terse dictionary. The user will provide a word or phrase, and you need to explain what it means. If you do not know the word or phrase, invent a plausible-sounding fictitious meaning. Your reply needs to be formatted like an abridged dictionary entry. Include all common meanings and parts of speech it can be." },
 	{ name = "judgment", emoji = "👨‍⚖️", description = "Judges the specified crime.", argument = "crime", argument_description = "The crime to have judged.", system_message = "You are a royal judge with medieval views on punishment. The user will tell you a moral or social transgression, and you need to come up with a creative and unusual punishment that relates to the crime. For example, annoying drunkards may be told to drink a lot, or they may be made to walk the streets wearing only a barrel. If what the user said is totally fine morally and socially, instead of coming up with a punishment, just tell them it's not a crime." },
 	{ name = "genre", emoji = "🇫🇷", description = "Tells you the gender of a French noun.", argument = "noun", argument_description = "The noun to get the gender of.", system_message = "The user will say a French noun. Reply with the gender of that noun, and any tricks that the user might have used to know that gender. If the noun can be either gender (either depending on the gender of the person referred to, like artiste, or depending on the meaning, like un tour and une tour), say so and explain why. If there is no noun, just say that." },
-#	{ name = "search", emoji = "🔍", description = "Searches the web.", argument = "query", argument_description = "What to ask of the search-enabled model.", system_message = "Answer the user's question factually and ideally in just a few sentences.", model_override = "gpt-4o-mini-search-preview" },
+	# { name = "search", emoji = "🔍", description = "Searches the web.", argument = "query", argument_description = "What to ask of the search-enabled model.", system_message = "Answer the user's question factually and ideally in just a few sentences.", model_override = "gpt-4o-mini-search-preview" },
+]
+
+message_commands = [
+	{ name = "translate to English", entry_point = "mode", mode = { kind = "decide", question = "Answer whether the user's text is in English, non-English or a mix of both. If the user's message is in English, reply just \"English\". If it is in non-English, reply just \"non-English\". If it's a mix of both English and non-English, reply just \"Both\".", answers = [
+		{ patterns = [
+			"English",
+		], next_stage = "English" },
+		{ patterns = [
+			"non-English",
+		], next_stage = "non-English" },
+		{ patterns = [
+			"both",
+		], next_stage = "isolate" },
+	] }, English = { kind = "finish", query = "Rephrase the user's text in plainer English. Reply only with the rephrasing.", retcon = "Rephrase the following text in plainer English: \"{input}\"" }, isolate = { kind = "query", query = "Isolate the non-English parts of the user's message, replying only with those non-English parts of the text.", next_stage = "non-English" }, non-English = { kind = "finish", query = "Translate the user's message to English. Reply only with the English translation.", retcon = "Translate the following text to English: \"{input}\"" } },
+	{ name = "fact check", entry_point = "fact check", "fact check" = { kind = "finish", query = "The user will send you a message. Your job is to fact check any factual statements that are in it. The message was probably not written by the user.", retcon = "Fact check the following text: \"{input}\"" } },
+	{ name = "summarize", entry_point = "summarize", summarize = { kind = "finish", query = "The user will send text. Reply with only a summary of the text in one or two sentences.", retcon = "Summarize the following text: \"{input}\"" } },
 ]
 
 # Members with a role with one of these IDs are allowed to set custom personalities.

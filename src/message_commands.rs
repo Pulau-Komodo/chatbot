@@ -1,101 +1,94 @@
-use serenity::all::{CommandInteraction, CommandType, Context, CreateCommand, Message};
+use std::collections::HashMap;
+
+use serde::Deserialize;
+use serenity::all::{CommandInteraction, CommandType, Context, CreateCommand};
 use sqlx::{Pool, Sqlite};
 
 use crate::{
-	allowances::allowance_and_max,
-	conversations::store_root_message,
+	allowances::{Allowance, allowance_and_max, spend_allowance},
+	conversations::{Conversation, store_root_message},
 	error::InteractionError,
-	gpt::Gpt,
+	gpt::{Gpt, MessageChoice},
 	util::{CommandInteractionExt as _, flatten_message, format_chat_message},
 };
 
-fn take_interacted_message(interaction: &mut CommandInteraction) -> Option<Message> {
-	let messages = std::mem::take(&mut interaction.data.resolved.messages);
-	messages.into_values().next()
+#[derive(Debug, Clone, Copy)]
+pub struct CommandContext<'l> {
+	serenity_context: &'l Context,
+	interaction: &'l CommandInteraction,
+	gpt: &'l Gpt,
+	database: &'l Pool<Sqlite>,
 }
 
-pub async fn handle_fact_check(
-	context: Context,
-	mut interaction: CommandInteraction,
-	gpt: &Gpt,
-	database: &Pool<Sqlite>,
-) -> Result<(), ()> {
-	let Some(message) = take_interacted_message(&mut interaction) else {
-		eprintln!("Did not find a message for some reason.");
-		let _ = interaction
-			.reply_ext(&context, "Did not receive the message.", false)
-			.await;
-		return Err(());
-	};
-	let text = flatten_message(&message, &context.cache);
-	if text.is_empty() {
-		println!("Fact check message was empty.");
-		return Err(());
+impl<'l> CommandContext<'l> {
+	pub fn new(
+		serenity_context: &'l Context,
+		interaction: &'l CommandInteraction,
+		gpt: &'l Gpt,
+		database: &'l Pool<Sqlite>,
+	) -> Self {
+		Self {
+			serenity_context,
+			interaction,
+			gpt,
+			database,
+		}
 	}
-	let input = format!("Fact check this: \"{text}\"");
-
-	gpt.query_from_message_command(database, context, input, interaction)
-		.await?;
-	Ok(())
 }
 
-pub fn create_fact_check() -> CreateCommand {
-	CreateCommand::new("fact check").kind(CommandType::Message)
+#[derive(Debug, Deserialize)]
+struct MessageCommandRaw {
+	name: String,
+	entry_point: String,
+	#[serde(flatten)]
+	handling: HashMap<String, HandlingStage>,
 }
 
-pub async fn handle_translate(
-	context: Context,
-	mut interaction: CommandInteraction,
-	gpt: &Gpt,
-	database: &Pool<Sqlite>,
-) -> Result<(), ()> {
-	let Some(message) = take_interacted_message(&mut interaction) else {
-		eprintln!("Did not find a message for some reason.");
-		let _ = interaction
-			.reply_ext(&context, "Did not receive the message.", false)
-			.await;
-		return Err(());
-	};
-	let text = flatten_message(&message, &context.cache);
-	if text.is_empty() {
-		println!("Translate message was empty.");
-		return Err(());
+#[derive(Debug, Deserialize, Clone)]
+#[serde(try_from = "MessageCommandRaw")]
+pub struct MessageCommand {
+	name: String,
+	entry_point: String,
+	#[serde(flatten)]
+	handling: HashMap<String, HandlingStage>,
+}
+
+impl MessageCommand {
+	pub fn create(&self) -> CreateCommand {
+		CreateCommand::new(&self.name).kind(CommandType::Message)
 	}
-	if let Err(error) = gpt
-		.translate_to_english(database, &context, text, &interaction)
-		.await
-	{
-		error.handle(&context, &interaction).await;
+	pub fn name(&self) -> &String {
+		&self.name
 	}
+	pub async fn handle(&self, context: CommandContext<'_>) -> Result<(), ()> {
+		if let Err(error) = self.handle_internal(context).await {
+			error
+				.handle(context.serenity_context, context.interaction)
+				.await;
+		}
+		Ok(())
+	}
+	async fn handle_internal(&self, context: CommandContext<'_>) -> Result<(), InteractionError> {
+		let Some((_, message)) = context.interaction.data.resolved.messages.iter().next() else {
+			eprintln!("Did not find a message for some reason.");
+			return Err(InteractionError::Reply(
+				"Something went wrong retrieving the message.".to_string(),
+			));
+		};
+		let text = flatten_message(message, &context.serenity_context.cache);
+		if text.is_empty() {
+			println!("Translate message was empty.");
+			return Err(InteractionError::DoNothing);
+		}
 
-	Ok(())
-}
-
-pub fn create_translate() -> CreateCommand {
-	CreateCommand::new("translate to English").kind(CommandType::Message)
-}
-
-enum TextLanguage {
-	English,
-	NonEnglish,
-	Mix,
-}
-
-impl Gpt {
-	async fn translate_to_english(
-		&self,
-		database: &Pool<Sqlite>,
-		context: &Context,
-		input: String,
-		interaction: &CommandInteraction,
-	) -> Result<(), InteractionError> {
-		let custom_authorization_header = self.custom_authorization_header(interaction.user.id);
+		let user_id = context.interaction.user.id;
+		let custom_authorization_header = context.gpt.custom_authorization_header(user_id);
 
 		let (allowance, max_allowance) = allowance_and_max(
-			database,
-			interaction.user.id,
-			self.daily_allowance(),
-			self.accrual_days(),
+			context.database,
+			user_id,
+			context.gpt.daily_allowance(),
+			context.gpt.accrual_days(),
 			custom_authorization_header.is_some(),
 		)
 		.await;
@@ -106,110 +99,247 @@ impl Gpt {
 			});
 		}
 
-		interaction
-			.defer(&context)
+		context
+			.interaction
+			.defer(context.serenity_context)
 			.await
-			.map_err(|err| InteractionError::Log(format!("Problem with deferring: {err}")))?;
+			.map_err(|err| {
+				eprintln!("{err:?}");
+				InteractionError::Log("Failed to defer somehow".to_string())
+			})?;
 
-		let query = async |system_message: &str, user_message: &str| {
-			self.internal_query(
-				database,
-				system_message,
-				user_message,
-				interaction.user.id,
+		let user_model = context.gpt.get_user_model(context.database, user_id).await;
+
+		let get_stage = |name: &str| {
+			self.handling
+				.iter()
+				.find_map(|(stage_name, stage)| (stage_name == name).then_some(stage))
+				.unwrap()
+		};
+
+		let mut cost = Allowance::Nanodollars(0);
+		let mut query_short = async |system_message: &str, user_message: &str| {
+			let (message, new_cost) = context
+				.gpt
+				.internal_query(
+					context.database,
+					system_message,
+					user_message,
+					context.interaction.user.id,
+					custom_authorization_header,
+				)
+				.await
+				.map_err(InteractionError::FollowUp)?;
+			cost += new_cost;
+			Ok(message)
+		};
+
+		let mut stage_id = &self.entry_point;
+		let mut last_response: Option<MessageChoice> = None;
+
+		let (query, input, retcon) = loop {
+			let stage = get_stage(stage_id);
+			let input = last_response
+				.as_ref()
+				.map(|response| &response.message.content)
+				.unwrap_or(&text);
+
+			match stage {
+				HandlingStage::Decide { question, answers } => {
+					let response = query_short(question, input).await?;
+					let next_stage = answers
+						.iter()
+						.find_map(|answer| answer.next_stage_if_match(&response.message.content))
+						.unwrap_or(&answers[0].next_stage);
+
+					stage_id = next_stage;
+				}
+				HandlingStage::Query { query, next_stage } => {
+					let response = query_short(query, input).await?;
+					last_response = Some(response);
+
+					stage_id = next_stage;
+				}
+				HandlingStage::Finish { query, retcon } => {
+					let retcon = retcon.replace("{input}", input);
+					break (query, input, retcon);
+				}
+			}
+		};
+
+		let mut response = context
+			.gpt
+			.send_with_model(
+				&Conversation::new(query, input),
+				user_model,
 				custom_authorization_header,
 			)
 			.await
-			.map_err(InteractionError::FollowUp)
-		};
+			.map_err(InteractionError::FollowUp)?;
 
-		let system_message = r#"Answer whether the user's text is in English, non-English or a mix of both. If the user's message is in English, reply just "English". If it is in non-English, reply just "non-English". If it's a mix of both English and non-English, reply just "Both"."#;
-		let (response, mut cost) = query(system_message, &input).await?;
+		let (allowance, new_cost) = spend_allowance(
+			context.database,
+			context.interaction.user.id,
+			response.usage,
+			user_model,
+			context.gpt.daily_allowance(),
+			context.gpt.accrual_days(),
+			custom_authorization_header.is_some(),
+		)
+		.await;
+		cost += new_cost;
 
-		let language = match response.message.content.as_str() {
-			"English" => TextLanguage::English,
-			"non-English" => TextLanguage::NonEnglish,
-			"Both" => TextLanguage::Mix,
-			other => {
-				eprintln!("GPT replied with \"{other}\" instead of the expected options.");
-				TextLanguage::Mix
-			}
-		};
+		let response = response.message_choices.swap_remove(0);
 
-		let (user_message, assistant_message) = match language {
-			TextLanguage::English => {
-				let (message, new_cost) = query(
-					"Rephrase the user's text in plainer English. Reply only with the rephrasing.",
-					&input,
-				)
-				.await?;
-				cost += new_cost;
-
-				(
-					format!("Rephrase the following text in plainer English: \"{input}\""),
-					message,
-				)
-			}
-			TextLanguage::NonEnglish => {
-				let system_message = "Translate the user's message to English. Reply only with the English translation.";
-				let (message, new_cost) = query(system_message, &input).await?;
-				cost += new_cost;
-
-				(
-					format!("Translate the following text to English: \"{input}\""),
-					message,
-				)
-			}
-			TextLanguage::Mix => {
-				let system_message = "Isolate the non-English parts of the user's message, replying only with those non-English parts of the text.";
-				let (message, new_cost) = query(system_message, &input).await?;
-				let isolated_text = message.message.content;
-				cost += new_cost;
-
-				let system_message = "Translate the user's message to English. Reply only with the English translation. The user's message may consist of multiple, unconnected fragments.";
-				let (message, new_cost) = query(system_message, &isolated_text).await?;
-				cost += new_cost;
-
-				(
-					format!(
-						"Isolate and translate only the non-English parts of the following text: \"{input}\""
-					),
-					message,
-				)
-			}
-		};
-
-		let model = self.get_user_model(database, interaction.user.id).await;
-		let personality = self
-			.get_user_personality(database, interaction.user.id)
+		let personality = context
+			.gpt
+			.get_user_personality(context.database, context.interaction.user.id)
 			.await;
 
 		let full_reply = format_chat_message(
-			&assistant_message,
+			&response,
 			personality.emoji(),
 			cost,
 			allowance,
-			Some(model),
+			Some(user_model),
 		);
 
-		let guild_id = interaction.guild_id.unwrap();
+		let guild_id = context.interaction.guild_id.unwrap();
 
-		let own_message = interaction
-			.followup_ext(context, full_reply, false, false)
+		let own_message = context
+			.interaction
+			.followup_ext(context.serenity_context, full_reply, false, false)
 			.await
 			.inspect_err(|err| eprintln!("Failed to follow up on interaction: {err}"))
 			.map_err(|_| InteractionError::DoNothing)?;
 
 		store_root_message(
-			database,
+			context.database,
 			&own_message,
 			guild_id,
-			&user_message,
-			&assistant_message.message.content,
+			&retcon,
+			&response.message.content,
 			personality,
 		)
 		.await;
 
 		Ok(())
+	}
+}
+
+impl TryFrom<MessageCommandRaw> for MessageCommand {
+	type Error = String;
+
+	fn try_from(raw: MessageCommandRaw) -> Result<Self, Self::Error> {
+		enum VisitState {
+			Visiting,
+			Finished,
+			Unvisited,
+		}
+
+		let mut states = raw
+			.handling
+			.keys()
+			.map(|key| (key, VisitState::Unvisited))
+			.collect::<HashMap<_, _>>();
+		fn get<'l>(
+			states: &'l HashMap<&'l String, VisitState>,
+			id: &'l String,
+		) -> Result<&'l VisitState, String> {
+			states
+				.get(id)
+				.ok_or_else(|| format!("Did not find stage by id \"{id}\""))
+		}
+		fn set(
+			states: &mut HashMap<&String, VisitState>,
+			id: &String,
+			state: VisitState,
+		) -> Result<(), String> {
+			*states
+				.get_mut(id)
+				.ok_or_else(|| format!("Did not find stage by id \"{id}\""))? = state;
+			Ok(())
+		}
+
+		set(&mut states, &raw.entry_point, VisitState::Visiting)?;
+
+		let mut stack = vec![(&raw.entry_point, 0)];
+
+		while let Some((id, child_index)) = stack.last_mut() {
+			let children = match raw.handling.get(*id).unwrap() {
+				HandlingStage::Decide { answers, .. } => answers
+					.iter()
+					.map(|answer| &answer.next_stage)
+					.collect::<Vec<_>>(),
+				HandlingStage::Query { next_stage, .. } => vec![next_stage],
+				HandlingStage::Finish { .. } => Vec::new(),
+			};
+			if *child_index == children.len() {
+				let id = *id;
+				stack.pop();
+				set(&mut states, id, VisitState::Finished)?;
+				continue;
+			}
+
+			let child = children[*child_index];
+			*child_index += 1;
+
+			match get(&states, child)? {
+				VisitState::Visiting => {
+					return Err(format!("Cycle detected at id \"{child}\""));
+				}
+				VisitState::Finished => continue,
+				VisitState::Unvisited => {
+					set(&mut states, child, VisitState::Visiting)?;
+					stack.push((child, 0));
+				}
+			}
+		}
+
+		let unvisited = states
+			.iter()
+			.filter(|(_, state)| matches!(state, VisitState::Unvisited))
+			.count();
+		if unvisited > 0 {
+			println!("Unvisited states for {}: {unvisited}", raw.name);
+		}
+
+		Ok(MessageCommand {
+			name: raw.name,
+			entry_point: raw.entry_point,
+			handling: raw.handling,
+		})
+	}
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum HandlingStage {
+	Decide {
+		question: String,
+		answers: Vec<Answer>,
+	},
+	Query {
+		query: String,
+		next_stage: String,
+	},
+	Finish {
+		query: String,
+		retcon: String,
+	},
+}
+
+#[derive(Debug, Deserialize, Clone)]
+struct Answer {
+	patterns: Vec<String>,
+	next_stage: String,
+}
+
+impl Answer {
+	fn next_stage_if_match(&self, answer: &str) -> Option<&String> {
+		self.patterns
+			.iter()
+			.any(|pattern| pattern == answer)
+			.then_some(&self.next_stage)
 	}
 }
