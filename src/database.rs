@@ -16,10 +16,10 @@ pub async fn init_database<P: AsRef<Path>>(path: P) -> Pool<Sqlite> {
 		.await
 		.unwrap();
 
-	migrate!("./migrations")
-		.run(&pool)
-		.await
-		.expect("Failed to apply migrations");
+	// migrate!("./migrations")
+	// 	.run(&pool)
+	// 	.await
+	// 	.expect("Failed to apply migrations");
 
 	pool
 }

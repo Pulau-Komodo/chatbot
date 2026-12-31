@@ -9,6 +9,7 @@ use crate::{
 	conversations::{Conversation, store_root_message},
 	error::InteractionError,
 	gpt::{Gpt, MessageChoice},
+	user_settings::get_reasoning_effort_setting,
 	util::{CommandInteractionExt as _, flatten_message, format_chat_message},
 };
 
@@ -109,6 +110,9 @@ impl MessageCommand {
 			})?;
 
 		let user_model = context.gpt.get_user_model(context.database, user_id).await;
+		let reasoning_effort = get_reasoning_effort_setting(context.database, user_id)
+			.await
+			.unwrap_or_default();
 
 		let get_stage = |name: &str| {
 			self.handling
@@ -167,11 +171,12 @@ impl MessageCommand {
 			}
 		};
 
-		let mut response = context
+		let (mut response, actual_reasoning) = context
 			.gpt
 			.send_with_model(
 				&Conversation::new(query, input),
 				user_model,
+				reasoning_effort,
 				custom_authorization_header,
 			)
 			.await
@@ -189,6 +194,7 @@ impl MessageCommand {
 		.await;
 		cost += new_cost;
 
+		let reasoning_ratio = response.usage.reasoning_ratio();
 		let response = response.message_choices.swap_remove(0);
 
 		let personality = context
@@ -201,7 +207,9 @@ impl MessageCommand {
 			personality.emoji(),
 			cost,
 			allowance,
-			Some(user_model),
+			user_model,
+			actual_reasoning,
+			reasoning_ratio,
 		);
 
 		let guild_id = context.interaction.guild_id.unwrap();

@@ -308,6 +308,14 @@ impl EventHandler for DiscordEventHandler {
 					)
 					.await
 				}
+				"reasoning_effort" => {
+					user_settings::command_set_reasoning_effort(
+						context,
+						interaction,
+						&self.database,
+					)
+					.await
+				}
 				"personality" => {
 					user_settings::command_set_personality(context, interaction, &self.database)
 						.await
@@ -367,6 +375,7 @@ impl EventHandler for DiscordEventHandler {
 			if !self.gpt.models().is_empty() {
 				commands.push(user_settings::register_set_model(&self.gpt));
 			}
+			commands.push(user_settings::register_set_reasoning_effort());
 			if self.gpt.personalities().len() > 1 {
 				commands.push(user_settings::register_set_personality(&self.gpt));
 			}

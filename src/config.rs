@@ -33,11 +33,11 @@ impl Config {
 
 impl From<PartialConfig> for Config {
 	fn from(value: PartialConfig) -> Self {
-		let models = value
+		let mut models = value
 			.models
 			.expect("There needs to be a models field, with at least one model.");
 		let mut default_models = models.iter().filter(|model| model.is_default());
-		let default_model = match (default_models.next(), default_models.next()) {
+		let mut default_model = match (default_models.next(), default_models.next()) {
 			(Some(_), Some(_)) => panic!("There can only be one default model."),
 			(Some(model), None) => model.clone(),
 			(None, _) => models
@@ -45,6 +45,10 @@ impl From<PartialConfig> for Config {
 				.expect("There needs to be at least one model.")
 				.clone(),
 		};
+		for model in &mut models {
+			model.sort_reasoning_effort_levels();
+		}
+		default_model.sort_reasoning_effort_levels();
 
 		let config = Self {
 			daily_allowance: value.daily_allowance.unwrap_or(DEFAULT_DAILY_ALLOWANCE),

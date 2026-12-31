@@ -5,7 +5,11 @@ use serenity::{
 };
 use sqlx::{Pool, Sqlite, query};
 
-use crate::{gpt::Gpt, response_styles::wrap_custom, util::CommandInteractionExt as _};
+use crate::{
+	gpt::{Gpt, ReasoningEffort},
+	response_styles::wrap_custom,
+	util::CommandInteractionExt as _,
+};
 
 // Model
 
@@ -84,7 +88,7 @@ pub async fn command_set_model(
 		(Some(_), None) => {
 			set_model(executor, interaction.user.id, None).await;
 			format!(
-				"Model set to default, currently {} ({})",
+				"Model set to default, currently {} ({}).",
 				gpt.default_model().friendly_name(),
 				gpt.default_model().get_cost_description()
 			)
@@ -137,6 +141,106 @@ pub fn register_set_model(gpt: &Gpt) -> CreateCommand {
 	CreateCommand::new("model")
 		.description("Sets the model to use for your future prompts.")
 		.add_option(model_option)
+}
+
+// Reasoning effort
+
+pub async fn get_reasoning_effort_setting(
+	executor: &Pool<Sqlite>,
+	user: UserId,
+) -> Option<ReasoningEffort> {
+	let user_id = user.get() as i64;
+	let effort = query!(
+		"
+		SELECT reasoning_effort
+		FROM user_settings
+		WHERE user = ?
+		",
+		user_id
+	)
+	.fetch_optional(executor)
+	.await
+	.unwrap()?
+	.reasoning_effort?;
+	ReasoningEffort::from_str(&effort)
+}
+
+async fn set_reasoning_effort(
+	executor: &Pool<Sqlite>,
+	user: UserId,
+	reasoning_effort: Option<ReasoningEffort>,
+) {
+	let user_id = user.get() as i64;
+	let reasoning_effort = reasoning_effort.map(|e| e.as_str());
+	query!(
+		"
+		INSERT INTO
+			user_settings (user, reasoning_effort)
+		VALUES
+			(?, ?)
+		ON CONFLICT (user)
+			DO UPDATE SET
+				reasoning_effort = excluded.reasoning_effort
+		",
+		user_id,
+		reasoning_effort,
+	)
+	.execute(executor)
+	.await
+	.unwrap();
+}
+
+pub async fn command_set_reasoning_effort(
+	context: Context,
+	interaction: CommandInteraction,
+	executor: &Pool<Sqlite>,
+) -> Result<(), ()> {
+	let current_reasoning_effort = get_reasoning_effort_setting(executor, interaction.user.id)
+		.await
+		.unwrap_or_default();
+	let new_reasoning_effort = interaction
+		.data
+		.options
+		.first()
+		.unwrap()
+		.value
+		.as_str()
+		.unwrap();
+	let new_reasoning_effort = ReasoningEffort::from_str(new_reasoning_effort).unwrap_or_default();
+	let output = if current_reasoning_effort == new_reasoning_effort {
+		format!(
+			"Reasoning effort was already set to {}.",
+			new_reasoning_effort.as_str()
+		)
+	} else {
+		set_reasoning_effort(executor, interaction.user.id, Some(new_reasoning_effort)).await;
+		format!(
+			"Reasoning effort now set to {}.",
+			new_reasoning_effort.as_str()
+		)
+	};
+
+	let _ = interaction.reply_ext(&context, output, true).await;
+	Ok(())
+}
+
+pub fn register_set_reasoning_effort() -> CreateCommand {
+	CreateCommand::new("reasoning_effort")
+		.description("Set the reasoning effort for your future prompts.")
+		.add_option(
+			CreateCommandOption::new(
+				CommandOptionType::String,
+				"reasoning_effort",
+				"How much it should ponder before generating the reply.",
+			)
+			.required(true)
+			.add_string_choice("none", "none")
+			.add_string_choice("low", "low")
+			.add_string_choice("medium", "medium")
+			.add_string_choice("high", "high")
+			.add_string_choice("extra high", "xhigh")
+			.add_string_choice("max", "max"),
+		)
 }
 
 // Personality

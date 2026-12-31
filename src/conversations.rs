@@ -12,6 +12,7 @@ use crate::{
 	allowances::{allowance_and_max, spend_allowance},
 	gpt::{ChatMessage, Gpt},
 	response_styles::Personality,
+	user_settings::get_reasoning_effort_setting,
 	util::{MessageExt as _, format_chat_message},
 };
 
@@ -205,9 +206,12 @@ impl Gpt {
 		};
 
 		let model = self.get_user_model(database, user_id).await;
+		let reasoning = get_reasoning_effort_setting(database, user_id)
+			.await
+			.unwrap_or_default();
 
-		let mut response = match self
-			.send_with_model(&history, model, custom_authorization_header)
+		let (mut response, actual_reasoning) = match self
+			.send_with_model(&history, model, reasoning, custom_authorization_header)
 			.await
 		{
 			Ok(response) => response,
@@ -232,7 +236,9 @@ impl Gpt {
 			personality.emoji(),
 			cost,
 			allowance,
-			Some(model),
+			model,
+			actual_reasoning,
+			response.usage.reasoning_ratio(),
 		);
 		let output = std::mem::take(&mut response.message_choices[0].message.content);
 

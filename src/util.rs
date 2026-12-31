@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use extend::ext;
 use serenity::{
 	all::{Cache, CommandInteraction, Embed, EmbedField, Message},
@@ -11,7 +13,7 @@ use serenity::{
 
 use crate::{
 	allowances::Allowance,
-	gpt::{GptModel, MessageChoice},
+	gpt::{GptModel, MessageChoice, ReasoningEffort},
 };
 
 #[ext]
@@ -111,22 +113,31 @@ pub fn format_chat_message(
 	emoji: &str,
 	cost: Allowance,
 	allowance: Allowance,
-	model: Option<&GptModel>,
+	model: &GptModel,
+	reasoning_effort: ReasoningEffort,
+	reasoning_ratio: f32,
 ) -> String {
 	let mut output = response.message.content.as_str();
 	let ending = ending_from_finish_reason(&response.finish_reason);
 	let prefix = format!("{emoji} ");
-	let suffix = if let Some(model) = model {
-		format!(
-			"{} (-{}, {}) ({})",
-			ending,
-			cost,
-			allowance,
-			model.friendly_name()
-		)
-	} else {
-		format!("{} (-{}, {})", ending, cost, allowance)
-	};
+	let mut suffix = format!(
+		"\n-# {} (-{}, {}, {}",
+		ending,
+		cost,
+		allowance,
+		model.friendly_name()
+	);
+	match reasoning_effort {
+		ReasoningEffort::None => suffix.push(')'),
+		_ => {
+			let _ = write!(
+				suffix,
+				", {} {:.2})",
+				reasoning_effort.as_str(),
+				reasoning_ratio,
+			);
+		}
+	}
 
 	let char_count = prefix
 		.chars()
@@ -212,7 +223,15 @@ mod tests {
 		let cost = Allowance::Nanodollars(250_000);
 		let allowance = Allowance::Millidollars(20.0);
 
-		let output = format_chat_message(&response, emoji, cost, allowance, None);
+		let output = format_chat_message(
+			&response,
+			emoji,
+			cost,
+			allowance,
+			&GptModel::_placeholder(),
+			ReasoningEffort::None,
+			0.0,
+		);
 		assert_eq!(output.chars().count(), MAX_CHARS);
 	}
 }

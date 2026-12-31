@@ -22,6 +22,7 @@ use crate::{
 
 const TEMPERATURE: f32 = 0.5;
 const MAX_TOKENS: u32 = 400;
+const MAX_TOKENS_REASONING: u32 = MAX_TOKENS * 8;
 
 // The client that operates the GPT API
 #[derive(Debug, Clone)]
@@ -78,10 +79,11 @@ impl Gpt {
 	) -> Result<(MessageChoice, Allowance), String> {
 		let model = self.default_model();
 
-		let mut response = self
+		let (mut response, _) = self
 			.send_with_model(
 				&Conversation::new(system_message, user_message),
 				model,
+				ReasoningEffort::None,
 				custom_authorization_header,
 			)
 			.await?;
@@ -102,21 +104,27 @@ impl Gpt {
 		Ok((message, cost))
 	}
 
-	/// Same as `send` but a nicer, more specific interface.
+	/// Same as `send` but a nicer, more specific interface. Plus it resolves the reasoning effort to one actually available for the model, and returns which it resolved to.
 	pub async fn send_with_model(
 		&self,
 		history: &Conversation,
 		model: &GptModel,
+		reasoning_effort: ReasoningEffort,
 		custom_authorization_header: Option<&HeaderValue>,
-	) -> Result<CompletionResponse, String> {
-		self.send(
-			history,
-			model.name(),
-			model.api_version(),
-			model.reasoning_effort(),
-			custom_authorization_header.unwrap_or(self.authorization_header()),
-		)
-		.await
+	) -> Result<(CompletionResponse, ReasoningEffort), String> {
+		let reasoning_effort = model.get_reasoning_effort(reasoning_effort);
+
+		let response = self
+			.send(
+				history,
+				model.name(),
+				model.api_version(),
+				Some(reasoning_effort),
+				custom_authorization_header.unwrap_or(self.authorization_header()),
+			)
+			.await?;
+
+		Ok((response, reasoning_effort))
 	}
 
 	/// Sends a conversation to the API and gets the next message.
@@ -125,7 +133,7 @@ impl Gpt {
 		history: &Conversation,
 		model: &str,
 		api_version: u32,
-		reasoning_effort: Option<&str>,
+		reasoning_effort: Option<ReasoningEffort>,
 		authorization_header: &HeaderValue,
 	) -> Result<CompletionResponse, String> {
 		let response = self
@@ -164,8 +172,8 @@ impl Gpt {
 				Err(String::from(text))
 			}
 			ServerResponse::Completion(completion) => {
+				// This is just here because I want to understand better when/if these ever come up. Reasoning excluded because that happens all the time now that I support it.
 				if [
-					completion.usage.completion_tokens_details.reasoning_tokens,
 					completion
 						.usage
 						.completion_tokens_details
@@ -305,7 +313,8 @@ pub struct GptModel {
 	input_cost: u32,
 	output_cost: u32,
 	api_version: u32,
-	reasoning_effort: Option<String>,
+	#[serde(default)]
+	reasoning_effort_levels: Vec<ReasoningEffort>,
 	#[serde(default)]
 	is_default: bool,
 }
@@ -342,11 +351,32 @@ impl GptModel {
 	pub fn api_version(&self) -> u32 {
 		self.api_version
 	}
-	pub fn reasoning_effort(&self) -> Option<&str> {
-		self.reasoning_effort.as_deref()
+	pub fn sort_reasoning_effort_levels(&mut self) {
+		self.reasoning_effort_levels.sort();
+	}
+	/// The highest enabled reasoning effort level that is <= the target.
+	pub fn get_reasoning_effort(&self, target: ReasoningEffort) -> ReasoningEffort {
+		self.reasoning_effort_levels
+			.iter()
+			.rev()
+			.find(|effort| **effort <= target)
+			.copied()
+			.unwrap_or_default()
 	}
 	pub fn is_default(&self) -> bool {
 		self.is_default
+	}
+	/// For unit tests.
+	pub fn _placeholder() -> Self {
+		Self {
+			name: "placeholder".to_string(),
+			friendly_name: "Placeholder".to_string(),
+			input_cost: 100,
+			output_cost: 200,
+			api_version: 2,
+			reasoning_effort_levels: Vec::new(),
+			is_default: false,
+		}
 	}
 }
 
@@ -402,6 +432,46 @@ impl ChatMessage {
 	}
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+	#[default]
+	None,
+	Minimal,
+	Low,
+	Medium,
+	High,
+	XHigh,
+	Max,
+}
+
+impl ReasoningEffort {
+	pub fn as_str(&self) -> &'static str {
+		match self {
+			Self::None => "none",
+			Self::Minimal => "minimal",
+			Self::Low => "low",
+			Self::Medium => "medium",
+			Self::High => "high",
+			Self::XHigh => "xhigh",
+			Self::Max => "max",
+		}
+	}
+	pub fn from_str(str: &str) -> Option<Self> {
+		let effort = match str {
+			"none" => Self::None,
+			"minimal" => Self::Minimal,
+			"low" => Self::Low,
+			"medium" => Self::Medium,
+			"high" => Self::High,
+			"xhigh" => Self::XHigh,
+			"max" => Self::Max,
+			_ => return None,
+		};
+		Some(effort)
+	}
+}
+
 /// A request struct sent to the API to request a message completion
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CompletionRequest<'a> {
@@ -421,7 +491,12 @@ pub struct CompletionRequest<'a> {
 }
 
 impl<'a> CompletionRequest<'a> {
-	pub fn new(model: &'a str, api_version: u32, reasoning_effort: Option<&'a str>) -> Self {
+	/// No reasoning effort set means not requesting anything from the API, which means API defaults (usually not `None` on reasoning models).
+	pub fn new(
+		model: &'a str,
+		api_version: u32,
+		reasoning_effort: Option<ReasoningEffort>,
+	) -> Self {
 		let is_new_api = api_version == 2;
 		let is_search_api = api_version == 3;
 
@@ -429,13 +504,15 @@ impl<'a> CompletionRequest<'a> {
 			model,
 			messages: None,
 			temperature: (!is_new_api && !is_search_api).then_some(TEMPERATURE),
-			max_completion_tokens: if reasoning_effort.is_none_or(|effort| effort == "none") {
-				MAX_TOKENS * 4
-			} else {
+			max_completion_tokens: if reasoning_effort
+				.is_none_or(|effort| effort == ReasoningEffort::None)
+			{
 				MAX_TOKENS
+			} else {
+				MAX_TOKENS_REASONING
 			},
 			verbosity: is_new_api.then_some("low"),
-			reasoning_effort,
+			reasoning_effort: reasoning_effort.map(|e| e.as_str()),
 		}
 	}
 	pub fn with_messages(mut self, messages: &'a Conversation) -> Self {
@@ -510,6 +587,12 @@ pub struct TokenUsage {
 	pub completion_tokens_details: CompletionTokenDetails,
 	/// "Breakdown of tokens used in the prompt."
 	pub prompt_tokens_details: PromptTokenDetails,
+}
+
+impl TokenUsage {
+	pub fn reasoning_ratio(&self) -> f32 {
+		self.completion_tokens_details.reasoning_tokens as f32 / self.completion_tokens as f32
+	}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]

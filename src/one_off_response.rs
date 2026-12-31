@@ -10,6 +10,7 @@ use crate::{
 	allowances::{allowance_and_max, spend_allowance},
 	conversations::Conversation,
 	gpt::Gpt,
+	user_settings::get_reasoning_effort_setting,
 	util::{CommandInteractionExt as _, format_chat_message},
 };
 
@@ -94,11 +95,15 @@ impl Gpt {
 				.expect("The model override model was not present"),
 			None => self.get_user_model(executor, user).await,
 		};
+		let reasoning = get_reasoning_effort_setting(executor, user)
+			.await
+			.unwrap_or_default();
 
-		let response = self
+		let (response, actual_reasoning) = self
 			.send_with_model(
 				&Conversation::new(system_message, input),
 				model,
+				reasoning,
 				custom_authorization_header,
 			)
 			.await?;
@@ -119,7 +124,9 @@ impl Gpt {
 			emoji,
 			cost,
 			allowance,
-			Some(model),
+			model,
+			actual_reasoning,
+			response.usage.reasoning_ratio(),
 		))
 	}
 }
