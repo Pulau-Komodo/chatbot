@@ -1,41 +1,16 @@
 use std::collections::HashMap;
 
 use serde::Deserialize;
-use serenity::all::{CommandInteraction, CommandType, Context, CreateCommand};
-use sqlx::{Pool, Sqlite};
+use serenity::all::{CommandInteraction, CommandType, CreateCommand};
 
 use crate::{
-	allowances::{Allowance, allowance_and_max, spend_allowance},
+	allowances::Allowance,
+	context::ComputerContext,
 	conversations::{Conversation, store_root_message},
 	error::InteractionError,
-	gpt::{Gpt, MessageChoice},
-	user_settings::get_reasoning_effort_setting,
+	gpt::MessageChoice,
 	util::{CommandInteractionExt as _, flatten_message, format_chat_message},
 };
-
-#[derive(Debug, Clone, Copy)]
-pub struct CommandContext<'l> {
-	serenity_context: &'l Context,
-	interaction: &'l CommandInteraction,
-	gpt: &'l Gpt,
-	database: &'l Pool<Sqlite>,
-}
-
-impl<'l> CommandContext<'l> {
-	pub fn new(
-		serenity_context: &'l Context,
-		interaction: &'l CommandInteraction,
-		gpt: &'l Gpt,
-		database: &'l Pool<Sqlite>,
-	) -> Self {
-		Self {
-			serenity_context,
-			interaction,
-			gpt,
-			database,
-		}
-	}
-}
 
 #[derive(Debug, Deserialize)]
 struct MessageCommandRaw {
@@ -61,58 +36,45 @@ impl MessageCommand {
 	pub fn name(&self) -> &String {
 		&self.name
 	}
-	pub async fn handle(&self, context: CommandContext<'_>) -> Result<(), ()> {
-		if let Err(error) = self.handle_internal(context).await {
-			error
-				.handle(context.serenity_context, context.interaction)
-				.await;
+	pub async fn handle(
+		&self,
+		context: ComputerContext<'_>,
+		interaction: CommandInteraction,
+	) -> Result<(), ()> {
+		if let Err(error) = self.handle_internal(context, &interaction).await {
+			error.handle(context.serenity_context(), &interaction).await;
 		}
 		Ok(())
 	}
-	async fn handle_internal(&self, context: CommandContext<'_>) -> Result<(), InteractionError> {
-		let Some((_, message)) = context.interaction.data.resolved.messages.iter().next() else {
+	async fn handle_internal(
+		&self,
+		context: ComputerContext<'_>,
+		interaction: &CommandInteraction,
+	) -> Result<(), InteractionError> {
+		let Some((_, message)) = interaction.data.resolved.messages.iter().next() else {
 			eprintln!("Did not find a message for some reason.");
 			return Err(InteractionError::Reply(
 				"Something went wrong retrieving the message.".to_string(),
 			));
 		};
-		let text = flatten_message(message, &context.serenity_context.cache);
+		let text = flatten_message(message, &context.serenity_context().cache);
 		if text.is_empty() {
 			println!("Translate message was empty.");
 			return Err(InteractionError::DoNothing);
 		}
 
-		let user_id = context.interaction.user.id;
-		let custom_authorization_header = context.gpt.custom_authorization_header(user_id);
+		let user_id = context.user_id();
+		let custom_authorization_header = context.gpt().custom_authorization_header(user_id);
 
-		let (allowance, max_allowance) = allowance_and_max(
-			context.database,
-			user_id,
-			context.gpt.daily_allowance(),
-			context.gpt.accrual_days(),
-			custom_authorization_header.is_some(),
-		)
-		.await;
+		let allowance = context.current_and_max_allowance().await;
 		if allowance.is_out() {
-			return Err(InteractionError::OutOfAllowance {
-				allowance,
-				max_allowance,
-			});
+			return Err(InteractionError::OutOfAllowance(allowance));
 		}
 
-		context
-			.interaction
-			.defer(context.serenity_context)
-			.await
-			.map_err(|err| {
-				eprintln!("{err:?}");
-				InteractionError::Log("Failed to defer somehow".to_string())
-			})?;
+		context.defer(interaction).await?;
 
-		let user_model = context.gpt.get_user_model(context.database, user_id).await;
-		let reasoning_effort = get_reasoning_effort_setting(context.database, user_id)
-			.await
-			.unwrap_or_default();
+		let user_model = context.get_user_model().await;
+		let reasoning_effort = context.get_user_reasoning_effort().await;
 
 		let get_stage = |name: &str| {
 			self.handling
@@ -124,12 +86,12 @@ impl MessageCommand {
 		let mut cost = Allowance::Nanodollars(0);
 		let mut query_short = async |system_message: &str, user_message: &str| {
 			let (message, new_cost) = context
-				.gpt
+				.gpt()
 				.internal_query(
-					context.database,
+					context.database(),
 					system_message,
 					user_message,
-					context.interaction.user.id,
+					context.user_id(),
 					custom_authorization_header,
 				)
 				.await
@@ -172,7 +134,7 @@ impl MessageCommand {
 		};
 
 		let (mut response, actual_reasoning) = context
-			.gpt
+			.gpt()
 			.send_with_model(
 				&Conversation::new(query, input),
 				user_model,
@@ -182,47 +144,33 @@ impl MessageCommand {
 			.await
 			.map_err(InteractionError::FollowUp)?;
 
-		let (allowance, new_cost) = spend_allowance(
-			context.database,
-			context.interaction.user.id,
-			response.usage,
-			user_model,
-			context.gpt.daily_allowance(),
-			context.gpt.accrual_days(),
-			custom_authorization_header.is_some(),
-		)
-		.await;
-		cost += new_cost;
+		let new_cost = context.spend_allowance(response.usage, user_model).await;
+		cost += new_cost.spent;
 
 		let reasoning_ratio = response.usage.reasoning_ratio();
 		let response = response.message_choices.swap_remove(0);
 
-		let personality = context
-			.gpt
-			.get_user_personality(context.database, context.interaction.user.id)
-			.await;
+		let personality = context.get_user_personality().await;
 
 		let full_reply = format_chat_message(
 			&response,
 			personality.emoji(),
-			cost,
-			allowance,
+			new_cost,
 			user_model,
 			actual_reasoning,
 			reasoning_ratio,
 		);
 
-		let guild_id = context.interaction.guild_id.unwrap();
+		let guild_id = context.guild_id().unwrap();
 
-		let own_message = context
-			.interaction
-			.followup_ext(context.serenity_context, full_reply, false, false)
+		let own_message = interaction
+			.followup_ext(context.serenity_context(), full_reply, false, false)
 			.await
 			.inspect_err(|err| eprintln!("Failed to follow up on interaction: {err}"))
 			.map_err(|_| InteractionError::DoNothing)?;
 
 		store_root_message(
-			context.database,
+			context.database(),
 			&own_message,
 			guild_id,
 			&retcon,

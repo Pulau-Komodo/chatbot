@@ -1,16 +1,15 @@
 use serde::Deserialize;
 use serenity::{
-	all::{CommandInteraction, CommandOptionType, UserId},
+	all::{CommandInteraction, CommandOptionType},
 	builder::{CreateCommand, CreateCommandOption},
 	client::Context,
 };
 use sqlx::{Pool, Sqlite};
 
 use crate::{
-	allowances::{allowance_and_max, spend_allowance},
+	context::ComputerContext,
 	conversations::Conversation,
 	gpt::Gpt,
-	user_settings::get_reasoning_effort_setting,
 	util::{CommandInteractionExt as _, format_chat_message},
 };
 
@@ -46,13 +45,12 @@ impl OneOffCommand {
 		context: Context,
 		interaction: CommandInteraction,
 		gpt: &Gpt,
-		executor: &Pool<Sqlite>,
+		database: &Pool<Sqlite>,
 	) -> Result<(), ()> {
+		let context = ComputerContext::new(&context, gpt, database, &interaction);
 		single_text_input_with_system_message(
 			context,
-			interaction,
-			gpt,
-			executor,
+			&interaction,
 			&self.emoji,
 			&self.system_message,
 			self.model_override.as_deref(),
@@ -65,27 +63,19 @@ impl Gpt {
 	/// An OK result is a success response from the GPT API. An error can be an error response from the API or an error before even sending to the API.
 	async fn one_off(
 		&self,
-		executor: &Pool<Sqlite>,
-		user: UserId,
+		context: ComputerContext<'_>,
 		system_message: &str,
 		emoji: &str,
 		input: &str,
 		model_override: Option<&str>,
 	) -> Result<String, String> {
-		let custom_authorization_header = self.custom_authorization_header(user);
+		let custom_authorization_header = self.custom_authorization_header(context.user_id());
 
-		let (allowance, max_allowance) = allowance_and_max(
-			executor,
-			user,
-			self.daily_allowance(),
-			self.accrual_days(),
-			custom_authorization_header.is_some(),
-		)
-		.await;
-		if allowance.is_out() {
+		let allowance = context.current_and_max_allowance().await;
+		if allowance.current.is_out() {
 			return Err(format!(
 				"You are out of allowance. ({}/{})",
-				allowance, max_allowance
+				allowance.current, allowance.max
 			));
 		}
 
@@ -93,11 +83,9 @@ impl Gpt {
 			Some(name) => self
 				.get_model_by_name(name)
 				.expect("The model override model was not present"),
-			None => self.get_user_model(executor, user).await,
+			None => context.get_user_model().await,
 		};
-		let reasoning = get_reasoning_effort_setting(executor, user)
-			.await
-			.unwrap_or_default();
+		let reasoning = context.get_user_reasoning_effort().await;
 
 		let (response, actual_reasoning) = self
 			.send_with_model(
@@ -108,22 +96,12 @@ impl Gpt {
 			)
 			.await?;
 
-		let (allowance, cost) = spend_allowance(
-			executor,
-			user,
-			response.usage,
-			model,
-			self.daily_allowance(),
-			self.accrual_days(),
-			custom_authorization_header.is_some(),
-		)
-		.await;
+		let spent = context.spend_allowance(response.usage, model).await;
 
 		Ok(format_chat_message(
 			&response.message_choices[0],
 			emoji,
-			cost,
-			allowance,
+			spent,
 			model,
 			actual_reasoning,
 			response.usage.reasoning_ratio(),
@@ -132,10 +110,8 @@ impl Gpt {
 }
 
 async fn single_text_input_with_system_message(
-	context: Context,
-	interaction: CommandInteraction,
-	gpt: &Gpt,
-	executor: &Pool<Sqlite>,
+	context: ComputerContext<'_>,
+	interaction: &CommandInteraction,
 	emoji: &str,
 	system_message: &str,
 	model_override: Option<&str>,
@@ -149,27 +125,23 @@ async fn single_text_input_with_system_message(
 		return Err(());
 	};
 
-	interaction.defer(&context).await.map_err(|_| ())?;
+	context.defer(interaction).await.map_err(|_| ())?;
 
-	let response = match gpt
-		.one_off(
-			executor,
-			interaction.user.id,
-			system_message,
-			emoji,
-			input,
-			model_override,
-		)
+	let response = match context
+		.gpt()
+		.one_off(context, system_message, emoji, input, model_override)
 		.await
 	{
 		Ok(response) => response,
 		Err(error) => {
-			let _ = interaction.followup_ext(&context, error, true, false).await;
+			let _ = interaction
+				.followup_ext(context.serenity_context(), error, true, false)
+				.await;
 			return Ok(());
 		}
 	};
 	let _ = interaction
-		.followup_ext(&context, response, false, true)
+		.followup_ext(context.serenity_context(), response, false, true)
 		.await;
 	Ok(())
 }

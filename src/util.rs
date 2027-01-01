@@ -12,7 +12,7 @@ use serenity::{
 };
 
 use crate::{
-	allowances::Allowance,
+	allowances::SpentAllowance,
 	gpt::{GptModel, MessageChoice, ReasoningEffort},
 };
 
@@ -111,8 +111,7 @@ const MAX_CHARS: usize = 4096;
 pub fn format_chat_message(
 	response: &MessageChoice,
 	emoji: &str,
-	cost: Allowance,
-	allowance: Allowance,
+	spent: SpentAllowance,
 	model: &GptModel,
 	reasoning_effort: ReasoningEffort,
 	reasoning_ratio: f32,
@@ -123,8 +122,8 @@ pub fn format_chat_message(
 	let mut suffix = format!(
 		"\n-# {} (-{}, {}, {}",
 		ending,
-		cost,
-		allowance,
+		spent.spent,
+		spent.remaining,
 		model.friendly_name()
 	);
 	match reasoning_effort {
@@ -208,7 +207,7 @@ fn flatten_field(field: &EmbedField) -> impl Iterator<Item = &String> {
 
 #[cfg(test)]
 mod tests {
-	use crate::gpt::ChatMessage;
+	use crate::{allowances::Allowance, gpt::ChatMessage};
 
 	use super::*;
 
@@ -226,8 +225,10 @@ mod tests {
 		let output = format_chat_message(
 			&response,
 			emoji,
-			cost,
-			allowance,
+			SpentAllowance {
+				spent: cost,
+				remaining: allowance,
+			},
 			&GptModel::_placeholder(),
 			ReasoningEffort::None,
 			0.0,

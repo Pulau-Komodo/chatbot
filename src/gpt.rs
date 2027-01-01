@@ -88,7 +88,7 @@ impl Gpt {
 			)
 			.await?;
 
-		let (_, cost) = spend_allowance(
+		let cost = spend_allowance(
 			database,
 			user_id,
 			response.usage,
@@ -101,7 +101,7 @@ impl Gpt {
 
 		let message = response.message_choices.swap_remove(0);
 
-		Ok((message, cost))
+		Ok((message, cost.spent))
 	}
 
 	/// Same as `send` but a nicer, more specific interface. Plus it resolves the reasoning effort to one actually available for the model, and returns which it resolved to.
@@ -271,11 +271,11 @@ impl Gpt {
 		&self.config.prototyping_roles
 	}
 	/// Get the user's set personality, or the default one if none was set.
-	pub async fn get_user_personality(
-		&'_ self,
+	pub async fn get_user_personality<'l>(
+		&'l self,
 		database: &Pool<Sqlite>,
 		user_id: UserId,
-	) -> Personality<'_> {
+	) -> Personality<'l> {
 		get_user_personality(database, user_id)
 			.await
 			.and_then(|name| self.get_personality_by_name(&name))

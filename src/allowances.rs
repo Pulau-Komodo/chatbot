@@ -98,19 +98,39 @@ impl AddAssign for Allowance {
 	}
 }
 
-pub async fn allowance_and_max(
-	executor: &Pool<Sqlite>,
-	user: UserId,
-	daily_allowance: u32,
-	accrual_days: f32,
-	is_allowance_infinite: bool,
-) -> (Allowance, Allowance) {
-	if is_allowance_infinite {
-		return (Allowance::Infinite, Allowance::Infinite);
+#[derive(Debug, Clone, Copy)]
+pub struct CurrentAndMaxAllowance {
+	pub current: Allowance,
+	pub max: Allowance,
+}
+
+impl CurrentAndMaxAllowance {
+	pub async fn get(
+		database: &Pool<Sqlite>,
+		user: UserId,
+		daily_allowance: u32,
+		accrual_days: f32,
+		is_allowance_infinite: bool,
+	) -> Self {
+		if is_allowance_infinite {
+			return Self {
+				current: Allowance::Infinite,
+				max: Allowance::Infinite,
+			};
+		}
+		let current = Allowance::check(database, user, daily_allowance, accrual_days).await;
+		let max = Allowance::new_max(daily_allowance, accrual_days);
+		Self { current, max }
 	}
-	let allowance = Allowance::check(executor, user, daily_allowance, accrual_days).await;
-	let max_allowance = Allowance::new_max(daily_allowance, accrual_days);
-	(allowance, max_allowance)
+	pub fn is_out(&self) -> bool {
+		self.current.is_out()
+	}
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SpentAllowance {
+	pub spent: Allowance,
+	pub remaining: Allowance,
 }
 
 async fn time_to_full(executor: &Pool<Sqlite>, user: UserId) -> Option<DateTime<Utc>> {
@@ -139,7 +159,7 @@ pub async fn spend_allowance(
 	daily_allowance: u32,
 	accrual_days: f32,
 	is_allowance_infinite: bool,
-) -> (Allowance, Allowance) {
+) -> SpentAllowance {
 	let cost = model.get_cost(token_usage);
 
 	let added_milliseconds = cost as u64 * MILLISECONDS_PER_DAY / daily_allowance as u64;
@@ -181,7 +201,10 @@ pub async fn spend_allowance(
 		Allowance::from_time_to_full(new_time, daily_allowance, accrual_days)
 	};
 
-	(allowance, Allowance::Nanodollars(cost as i32))
+	SpentAllowance {
+		spent: Allowance::Nanodollars(cost as i32),
+		remaining: allowance,
+	}
 }
 
 const PRECISION_MULTIPLIER: f32 = 100.0;

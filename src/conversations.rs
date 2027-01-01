@@ -2,17 +2,16 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use serenity::{
-	all::{Cache, ChannelId, GuildId, UserId},
+	all::{Cache, ChannelId, GuildId},
 	model::prelude::{Message, MessageId},
 	prelude::Context,
 };
 use sqlx::{Pool, Sqlite, query};
 
 use crate::{
-	allowances::{allowance_and_max, spend_allowance},
+	context::ComputerContext,
 	gpt::{ChatMessage, Gpt},
 	response_styles::Personality,
-	user_settings::get_reasoning_effort_setting,
 	util::{MessageExt as _, format_chat_message},
 };
 
@@ -117,12 +116,13 @@ impl Gpt {
 		message: Message,
 		parent: Option<MessageIds>,
 	) {
-		match self
-			.query_inner(database, &input, message.author.id, parent)
-			.await
-		{
+		let context = ComputerContext::new(&context, self, database, &message);
+		match self.query_inner(context, &input, parent).await {
 			InnerQueryResult::Error(text) => {
-				message.reply(&context.http, text).await.unwrap();
+				message
+					.reply(&context.serenity_context().http, text)
+					.await
+					.unwrap();
 			}
 			InnerQueryResult::ParentNotFound => (),
 			InnerQueryResult::Success {
@@ -132,7 +132,10 @@ impl Gpt {
 			} => {
 				let guild_id = message.guild_id.unwrap();
 
-				let own_message = message.reply_ext(&context, full_reply).await.unwrap();
+				let own_message = message
+					.reply_ext(context.serenity_context(), full_reply)
+					.await
+					.unwrap();
 
 				if let Some(parent) = parent {
 					store_child_message(
@@ -160,34 +163,28 @@ impl Gpt {
 		}
 	}
 
-	async fn query_inner(
-		&'_ self,
-		database: &Pool<Sqlite>,
+	async fn query_inner<'l>(
+		&'l self,
+		context: ComputerContext<'l>,
 		input: &str,
-		user_id: UserId,
 		parent: Option<MessageIds>,
-	) -> InnerQueryResult<'_> {
-		let custom_authorization_header = self.custom_authorization_header(user_id);
+	) -> InnerQueryResult<'l> {
+		let custom_authorization_header = self.custom_authorization_header(context.user_id());
 
-		let (allowance, max_allowance) = allowance_and_max(
-			database,
-			user_id,
-			self.daily_allowance(),
-			self.accrual_days(),
-			custom_authorization_header.is_some(),
-		)
-		.await;
+		let allowance = context.current_and_max_allowance().await;
 		if allowance.is_out() {
 			return InnerQueryResult::Error(format!(
 				"You are out of allowance. ({}/{})",
-				allowance, max_allowance
+				allowance.current, allowance.max
 			));
 		}
 
 		let (history, personality) = if let Some(parent_id) = parent {
-			let personality = self.get_message_personality(database, parent_id).await;
+			let personality = self
+				.get_message_personality(context.database(), parent_id)
+				.await;
 			let Some(history) = Conversation::get_from_database(
-				database,
+				context.database(),
 				parent_id,
 				personality.system_message(),
 				input,
@@ -200,15 +197,13 @@ impl Gpt {
 			};
 			(history, personality)
 		} else {
-			let personality = self.get_user_personality(database, user_id).await;
+			let personality = context.get_user_personality().await;
 			let history = Conversation::new(personality.system_message(), input);
 			(history, personality)
 		};
 
-		let model = self.get_user_model(database, user_id).await;
-		let reasoning = get_reasoning_effort_setting(database, user_id)
-			.await
-			.unwrap_or_default();
+		let model = context.get_user_model().await;
+		let reasoning = context.get_user_reasoning_effort().await;
 
 		let (mut response, actual_reasoning) = match self
 			.send_with_model(&history, model, reasoning, custom_authorization_header)
@@ -220,22 +215,12 @@ impl Gpt {
 			}
 		};
 
-		let (allowance, cost) = spend_allowance(
-			database,
-			user_id,
-			response.usage,
-			model,
-			self.daily_allowance(),
-			self.accrual_days(),
-			custom_authorization_header.is_some(),
-		)
-		.await;
+		let cost = context.spend_allowance(response.usage, model).await;
 
 		let full_reply = format_chat_message(
 			&response.message_choices[0],
 			personality.emoji(),
 			cost,
-			allowance,
 			model,
 			actual_reasoning,
 			response.usage.reasoning_ratio(),

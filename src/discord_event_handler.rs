@@ -4,9 +4,9 @@ use sqlx::{Pool, Sqlite, query};
 
 use crate::{
 	allowances,
+	context::ComputerContext,
 	conversations::MessageIds,
 	gpt::{CommandKind, Gpt},
-	message_commands::CommandContext,
 	user_settings,
 };
 
@@ -337,12 +337,15 @@ impl EventHandler for DiscordEventHandler {
 					}
 					Some(CommandKind::MessageCommand(message_command)) => {
 						message_command
-							.handle(CommandContext::new(
-								&context,
-								&interaction,
-								&self.gpt,
-								&self.database,
-							))
+							.handle(
+								ComputerContext::new(
+									&context,
+									&self.gpt,
+									&self.database,
+									&interaction,
+								),
+								interaction,
+							)
 							.await
 					}
 					None => {

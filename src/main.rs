@@ -10,6 +10,7 @@ use serenity::{http::Http, prelude::GatewayIntents};
 
 mod allowances;
 mod config;
+mod context;
 mod conversations;
 mod database;
 mod discord_event_handler;
